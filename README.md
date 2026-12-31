@@ -16,8 +16,9 @@ CI für uClibc-ng. Getestet wird immer ein festes Paar aus uClibc-ng und
   (`packs.py`).
 - Pushes melden GitHub-Webhooks (nur Ereignis `push`, in uclibc-ng, uclibc-ng-test, uclibc-ng-ci,
   toolchains und uclibc-ng-qemu-imgs) an `web/hook.php`. Der letzte Stand je Repo steht in
-  <https://uclibc-ng.tangotanzen.de/ci/pushes.json>. Der Dienst wertet das noch nicht aus, er
-  fragt GitHub selbst ab.
+  <https://uclibc-ng.tangotanzen.de/ci/pushes.json>. Der Dienst
+  hält dorthin eine Verbindung offen (`pushes.py`, `web/wait.php`) und startet rund 10 s nach dem
+  Push. GitHub fragt er dann nur alle 5 Minuten selbst, ohne diese Verbindung alle 30 s.
 - Bedienung auf dem Container: `ci_service status|run|abort|pause|resume`
 - Übersicht: <https://uclibc-ng.tangotanzen.de/ci/>, dieselben Daten für Skripte als
   `status.json` daneben (Aufbau in `ci_state.py`). Die Seite selbst ist `web/index.html`.

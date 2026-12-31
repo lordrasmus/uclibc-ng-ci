@@ -393,6 +393,30 @@ class SchedulerTest(unittest.TestCase):
         self.assertTrue(r["superseded"])
         self.assertEqual((rs[2]["state"], set(rs[2]["targets"])), ("done", set(TARGETS)))
 
+    def test_webhook(self):
+        class Fake:
+            repos, on = set(), True
+
+            def alive(self):
+                return self.on
+
+            def take(self):
+                r, self.repos = self.repos, set()
+                return r
+        self.settle(1)
+        self.s.pushes = p = Fake()
+        self.s.cfg.poll, self.s.cfg.poll_pushed = 200, 0
+        self.push("uclibc-ng", "x", {})
+        [self.s.tick() for _ in range(5)]
+        self.assertEqual(len(self.s.rounds), 1)     # noch nicht gemeldet
+        self.assertEqual(self.s.poll_gap(), 300)
+        p.repos = {"uclibc-ng"}
+        self.settle(2)
+        self.s.hot.clear()
+        self.assertEqual(self.s.poll_gap(), 300)
+        p.on = False
+        self.assertEqual(self.s.poll_gap(), 200)
+
     def test_uhr_springt_zurueck(self):
         self.settle(1)
         with mock.patch("scheduler.time.gmtime", lambda t: time.localtime(t - 86400 * 3)):

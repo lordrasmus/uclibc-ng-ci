@@ -27,6 +27,7 @@ sys.path.insert(0, str(ROOT))
 
 from ci_state import Web
 from packs import Packs
+from pushes import Pushes, http_wait
 from scheduler import Config, Scheduler
 
 class Updater:
@@ -43,7 +44,9 @@ class Updater:
 
     def update(self, scheduler):
         """True, wenn eine neue Fassung bereitsteht."""
-        if time.time() - self.last < 120 or ROOT.parent != self.versions:
+        # Gemeldete Pushes gleich holen, sonst nur ab und zu nachsehen
+        hot, alive = scheduler.is_hot("uclibc-ng-ci"), scheduler.pushes and scheduler.pushes.alive()
+        if time.time() - self.last < (10 if hot else 300 if alive else 120) or ROOT.parent != self.versions:
             return False
         self.last = time.time()
         try:
@@ -93,7 +96,9 @@ def serve(cfg):
     if not key:
         print("UPLOAD_KEY fehlt, die Webseite bekommt nichts", flush=True)
     s = Scheduler(cfg, Web(cfg.base / "state", key), version=ROOT.name,
-                  packs=Packs(cfg.base, key))
+                  packs=Packs(cfg.base, key), pushes=Pushes(http_wait(key)) if key else None)
+    if s.pushes:
+        s.pushes.thread.start()
     up = Updater(cfg.base)
     stop = []
     signal.signal(signal.SIGTERM, lambda *_: stop.append(1))

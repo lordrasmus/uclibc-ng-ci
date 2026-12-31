@@ -54,7 +54,9 @@ class Config:
     max_cpus = 80               # Summe der -smp aller laufenden Targets
     max_load = 90
     start_gap = 5               # s zwischen zwei Starts, die Last folgt nur träge
-    poll = 30
+    poll = 30                   # s zwischen zwei Nachfragen bei GitHub
+    poll_pushed = 10            # nach einem gemeldeten Push
+    poll_quiet = 300            # solange die Webhooks ankommen, nur zur Sicherheit
     poll_inputs = 300           # s zwischen zwei Blicken auf Config, Toolchain, Kernel-Image
     max_hunts = 4               # gleichzeitige Commit-Suchen
     max_red = 12                # so viele rote Targets kommen mit in Stufe 1
@@ -116,7 +118,7 @@ def base_name(test):
 
 
 class Scheduler:
-    def __init__(self, cfg, web, targets=None, stage1=None, version="", packs=None):
+    def __init__(self, cfg, web, targets=None, stage1=None, version="", packs=None, pushes=None):
         self.cfg, self.web, self.version = cfg, web, version
         self.packs = packs or Packs(cfg.base)
         self.targets = targets or yaml.safe_load((ROOT / "targets.yml").read_text())
@@ -138,6 +140,7 @@ class Scheduler:
         self.toggle = False
         self.lists = {}                 # Targets je CI-Fassung
         self.candidate = None           # Köpfe beim letzten Nachsehen
+        self.pushes, self.hot = pushes, {}      # hot: Repo, bis wann öfter nachsehen
         self.last_inputs, self.candidate_inputs = 0, None
         self.round_inputs = {}          # Runde: Fingerabdrücke, siehe pack_keys
         self.last_poll = self.last_start = self.last_clean = 0
@@ -234,21 +237,38 @@ class Scheduler:
     def poll(self):
         """Neue Runde, sobald zwei Nachfragen hintereinander denselben neuen
         Stand zeigen: ein Push in beide Repos kurz nacheinander wird so eine."""
-        if time.time() - self.last_poll < self.cfg.poll:
+        pushed = self.pushes.take() if self.pushes else set()
+        for repo in pushed:
+            print("Push gemeldet:", repo, flush=True)
+            # git kann dem Webhook um Sekunden nachhinken
+            self.hot[repo] = time.time() + 60
+        if pushed & set(REPOS):
+            self.last_poll = 0
+        if pushed & set(IMAGES):
+            self.last_inputs = 0
+        if time.time() - self.last_poll < self.poll_gap():
             return
         try:
             heads = [self.head(repo, "master") for repo in REPOS]
             same, self.candidate = heads == self.candidate, heads
             if same and heads != self.meta("seen"):
                 self.changed(heads)
-            elif same:
-                self.check_inputs(heads)
             self.error = None
         except (OSError, subprocess.TimeoutExpired, ValueError) as e:
             # Netz oder GitHub weg: beim nächsten Mal wieder versuchen
             self.error = f"{time.strftime('%d.%m. %H:%M')} UTC: {e}"[:300]
             print(self.error, flush=True)
         self.last_poll = time.time()
+
+    def poll_gap(self):
+        if not self.pushes or not self.pushes.alive():
+            return self.cfg.poll
+        if self.is_hot(*REPOS) or self.candidate != self.meta("seen"):
+            return self.cfg.poll_pushed
+        return self.cfg.poll_quiet
+
+    def is_hot(self, *repos):
+        return any(self.hot.get(r, 0) > time.time() for r in repos)
 
     def changed(self, heads):
         for repo, sha in zip(REPOS, heads):
@@ -287,16 +307,23 @@ class Scheduler:
                       "kernel": digest(img.get(kernel), tc.get(f"linux-{c.get('kernel_vers')}.tar.xz"))}
         return out
 
-    def check_inputs(self, heads):
+    def check_inputs(self):
         """Hat sich eine Config, Toolchain oder ein Kernel-Image geändert, eine
         Runde nur mit den betroffenen Targets. Läuft schon eine Runde, danach."""
         if time.time() - self.last_inputs < self.cfg.poll_inputs:
             return
+        heads = self.meta("seen")
+        if not heads or self.candidate != heads:
+            return                      # erst die Pushes in die beiden Repos
         self.last_inputs = time.time()
         if any(not r.get("manual") for r in self.active()):
             self.candidate_inputs = None
             return
-        trees = self.fetch_trees()
+        try:
+            trees = self.fetch_trees()
+        except (OSError, subprocess.TimeoutExpired, ValueError) as e:
+            print("Toolchains und Images:", e, flush=True)
+            return
         now, old = self.inputs(trees), self.meta("inputs")
         if old is None:                 # erster Start mit dieser Prüfung
             last = self.newest()
@@ -957,6 +984,7 @@ class Scheduler:
     def tick(self):
         self.commands()
         self.poll()
+        self.check_inputs()
         self.reap()
         self.hunts()
         self.stages()
