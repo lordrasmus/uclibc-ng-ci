@@ -393,6 +393,14 @@ class SchedulerTest(unittest.TestCase):
         self.assertTrue(r["superseded"])
         self.assertEqual((rs[2]["state"], set(rs[2]["targets"])), ("done", set(TARGETS)))
 
+    def test_stufe_2_wartet_nicht_auf_lange_laeufe(self):
+        self.push("uclibc-ng", "x", {"arm-1": {"sleep": 2}})
+        self.until(lambda: self.s.rounds and list(self.s.rounds.values())[0]["stage"] == 2)
+        r = list(self.s.rounds.values())[0]
+        self.assertEqual(r["targets"]["arm-1"]["status"], "running")
+        self.settle(1)
+        self.assertEqual((r["state"], set(r["targets"])), ("done", set(TARGETS)))
+
     def test_webhook(self):
         class Fake:
             repos, on = set(), True

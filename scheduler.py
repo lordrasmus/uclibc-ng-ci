@@ -50,7 +50,8 @@ CREATE TABLE IF NOT EXISTS commands (id INTEGER PRIMARY KEY, cmd TEXT NOT NULL);
 class Config:
     base = Path("/home/runner/uclibc-ci")
     jobs = 8                    # make -j je Target
-    max_building = 10           # Targets, die gerade bauen (nicht in qemu sind)
+    max_building = 20           # Targets, die gerade bauen (nicht in qemu sind); eins
+                                # nutzt im Schnitt nur etwa 3 Kerne, darüber bremst max_load
     max_cpus = 80               # Summe der -smp aller laufenden Targets
     max_load = 90
     start_gap = 5               # s zwischen zwei Starts, die Last folgt nur träge
@@ -490,9 +491,11 @@ class Scheduler:
     def stages(self):
         for r in self.active():
             es = r["targets"].values()
-            if any(e["status"] in ("queued", "running") for e in es):
-                continue
             more = r["stage"] == 1 and not (r.get("manual") or r.get("partial") or r.get("superseded"))
+            # Stufe 2 füllt auf, sobald aus Stufe 1 alles gestartet ist. Sonst
+            # steht der Rechner still, bis der letzte lange Testlauf durch ist.
+            if any(e["status"] in (("queued",) if more else ("queued", "running")) for e in es):
+                continue
             if not more and any(e.get("checking") for e in es):
                 continue
             with self.db:

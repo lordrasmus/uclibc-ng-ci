@@ -7,7 +7,7 @@ CI für uClibc-ng. Getestet wird immer ein festes Paar aus uClibc-ng und
   `./run_target mips32r6-le-npt-gcc-15-kernel-6.18.37-shared-elf --uclibc <sha> --test <sha>`
 - `ci_service serve` ist der Dienst auf dem Runner-Container (`deploy/uclibc-ci.service`). Er
   fragt beide Repos ab und fährt je Push eine Runde: Stufe 1 (`stages.yml`, dazu angefasste
-  Architekturen und gerade rote Targets), danach Stufe 2 mit allen übrigen. Neues Rot wird
+  Architekturen und gerade rote Targets), und sobald davon alles gestartet ist, Stufe 2 mit allen übrigen. Neues Rot wird
   wiederholt; bleibt es rot, sucht der Dienst den Commit (`hunt.py`).
   Neue Fassungen dieses Repos holt er sich selbst, wenn deren Tests laufen.
 - Ändert sich nur eine Config, `targets.yml`, eine Toolchain oder ein Kernel-Image, läuft eine Runde
