@@ -25,14 +25,20 @@ section { background:var(--surface); border:1px solid var(--line); border-radius
 .bar { display:flex; gap:2px; height:8px; margin-top:4px } .bar i { border-radius:2px; min-width:3px }
 .cols { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,420px),1fr)); gap:14px }
 .cols section { margin:0 } .cols { margin-bottom:14px }
-ul { list-style:none; margin:0; padding:0; max-height:340px; overflow:auto }
+ul { list-style:none; margin:0; padding:0 }
 li { padding:5px 0; border-top:1px solid var(--line); overflow-wrap:anywhere } li:first-child { border:0 }
 .row { display:flex; justify-content:space-between; gap:12px }
 .row span:last-child { white-space:nowrap }
 .controls { display:flex; flex-wrap:wrap; gap:8px 16px; align-items:center; margin-bottom:10px }
 input[type=search] { font:inherit; padding:5px 9px; border:1px solid var(--line); border-radius:6px;
   background:var(--page); color:inherit; width:min(100%,300px) }
-.wrap { overflow:auto; max-height:80vh }
+#running { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(100%,390px),1fr)); gap:0 28px }
+#running li:first-child { border-top:1px solid var(--line) }
+/* Nur die Seite scrollt senkrecht. Ist sie breit genug für alle Runden, bleibt
+   der Tabellenkopf stehen; sonst scrollt die Tabelle waagerecht. */
+.wrap { overflow-x:auto }
+@media (min-width:1440px) { .wrap { overflow:visible } }
+thead .when { font-size:11px }
 table { border-collapse:separate; border-spacing:0 }
 th,td { padding:2px 4px; text-align:left; white-space:nowrap; border-bottom:1px solid var(--line) }
 thead th { position:sticky; top:0; background:var(--surface); z-index:1; font-weight:500; vertical-align:bottom }
@@ -60,8 +66,8 @@ dialog button { font:inherit; padding:4px 12px }
 <a class="muted" href="status.json">status.json</a></header>
 <section id="round" aria-live="off"></section>
 <div class="cols"><section><h2>Neu rot</h2><ul id="new"></ul></section>
-<section><h2>Läuft gerade</h2><ul id="running"></ul></section>
 <section><h2>Zuletzt fertig</h2><ul id="recent"></ul></section></div>
+<section><h2>Läuft gerade</h2><ul id="running"></ul></section>
 <section><h2>Alle Targets</h2>
 <div class="controls"><input type="search" id="filter" placeholder="Target filtern" aria-label="Target filtern">
 <label><input type="checkbox" id="odd"> nur mit Rot in einer der Runden</label>
@@ -166,7 +172,7 @@ function draw() {
       el("button", {class:"link", onclick:() => detail(t, r, e)}, t), el("span", {class:"muted"}, min(now - e.since))),
       el("div", {class:"mono muted"}, step(e)))),
     ...(run.length ? [] : [el("li", {class:"muted"}, "nichts")]));
-  const last = all.filter(([, e]) => e.at).sort((a, b) => b[1].at - a[1].at).slice(0, 30);
+  const last = all.filter(([, e]) => e.at).sort((a, b) => b[1].at - a[1].at).slice(0, 8);
   $("recent").replaceChildren(...last.map(([t, e]) => el("li", {class:"row " + kind(e)},
       el("span", {style:"display:flex;gap:6px"}, el("span", {class:"ic"}, icon(e)), el("button", {class:"link", onclick:() => detail(t, r, e)}, t)),
       el("span", {class:"muted"}, `${label(e) ? label(e) + ", " : ""}${when(e.at).slice(-5)}`))),
@@ -185,7 +191,7 @@ function grid() {
   $("grid").replaceChildren(
     el("thead", {}, el("tr", {}, el("th", {}, `${names.length} Targets`), ...rounds.map(r =>
       el("th", {title:`${r.uclibc.subject}\nTestsuite: ${r.test.subject}`}, el("div", {class:"mono"}, r.uclibc.sha.slice(0, 9)),
-        el("div", {class:"mono muted"}, r.test.sha.slice(0, 9)), el("div", {class:"muted"}, when(r.started)))))),
+        el("div", {class:"mono muted"}, r.test.sha.slice(0, 9)), el("div", {class:"muted when"}, when(r.started).replace(",", "")))))),
     el("tbody", {}, ...names.map(t => el("tr", {}, el("th", {scope:"row", title:t}, t), ...rounds.map(r => {
       const e = r.targets[t];
       if (!e) return el("td", {});
