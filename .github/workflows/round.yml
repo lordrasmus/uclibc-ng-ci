@@ -1,7 +1,8 @@
 name: round
 run-name: "uclibc-ng ${{ inputs.uclibc }}, test ${{ inputs.test }}"
 
-# Nur von Hand bzw. per API. Der eine Runner nimmt einen Job an, die Targets
+# Start nur von Hand bzw. per API, nie durch Pull Requests: der Runner ist unser
+# eigener Rechner. Der eine Runner nimmt einen Job an, die Targets
 # verteilt run_round selbst.
 on:
   workflow_dispatch:
