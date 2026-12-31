@@ -9,6 +9,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -46,7 +47,7 @@ class SchedulerTest(unittest.TestCase):
         self.addCleanup(lambda: [p.kill() or p.wait() for p in self.s.children.values()])
 
     def service(self, **kw):
-        cfg = Config(**{"base": self.base, "poll": 0, "start_gap": 0, "attempt_delay": 0, "start_grace": 1,
+        cfg = Config(**{"base": self.base, "poll": 0, "start_gap": 0, "attempt_delay": 0, "start_grace": 1, "min_free": 0,
                         "max_load": 1e9, "run_target": [sys.executable, str(HERE / "fake_run_target")], **kw})
         s = Scheduler(cfg, Web(self.base / "state"), TARGETS, ["arm-1", "mips-1"])
         self.addCleanup(s.db.close)
@@ -325,6 +326,27 @@ class SchedulerTest(unittest.TestCase):
         self.assertEqual(self.s.jobs("running"), [])
         self.s.cfg.min_free = 0
         self.settle(1)
+
+    def test_aufraeumen_work_und_speicher(self):
+        for n in range(1, 4):
+            self.push("uclibc-ng", f"P{n}", {})
+            self.settle(n)
+        old, new = self.base / "work/alt", self.base / "work/neu"
+        for d in (old, new):
+            d.mkdir()
+        os.utime(old, (1, 1))
+        self.s.web.changed.clear()
+        self.s.last_clean = 0
+        with mock.patch("scheduler.MAX_ROUNDS", 2):
+            self.s.clean()
+        self.assertEqual((old.exists(), new.exists(), len(self.s.rounds)), (False, True, 2))
+
+    def test_uhr_springt_zurueck(self):
+        self.settle(1)
+        with mock.patch("scheduler.time.gmtime", lambda t: time.localtime(t - 86400 * 3)):
+            self.s.new_round(*self.s.meta("seen"), trees=self.s.fetch_trees())
+        ids = list(self.s.rounds)
+        self.assertEqual(ids, sorted(ids))
 
 if __name__ == "__main__":
     unittest.main()

@@ -106,6 +106,8 @@ class LogPump:
                 complete = self.send(name, log)
             except Exception as e:      # ein Log darf die anderen nicht aufhalten
                 failed.append(str(e))
+                if len(failed) == 3:    # der Server ist weg, nicht alle durchprobieren
+                    break
                 continue
             if complete and name in closing:
                 with self.lock:
@@ -113,7 +115,7 @@ class LogPump:
                         del self.logs[name]
                         self.closing.discard(name)
         if failed:
-            raise OSError(f"{len(failed)} Logs, z. B. {failed[0]}")
+            raise OSError(f"{len(failed)} Fehler, z. B. {failed[0]}")
 
     def loop(self):
         while True:

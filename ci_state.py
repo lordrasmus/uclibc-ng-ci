@@ -190,10 +190,11 @@ class Web:
             if i >= 4 and r["id"] not in self.changed:
                 continue
             f = self.root / f"round-{r['id']}.json"
-            text, p = json.dumps(r), self.uploads.get(f.name)
+            text, p = hash(json.dumps(r)), self.uploads.get(f.name)
             if p and p.poll() == 0 or not self.key and f.name in self.sent:
                 if self.sent[f.name] == text:       # angekommen
                     self.changed.discard(r["id"])
+                    self.uploads.pop(f.name, None)
                     continue
             if self.send(f, r):
                 self.sent[f.name] = text

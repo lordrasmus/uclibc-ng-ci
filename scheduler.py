@@ -104,6 +104,9 @@ def tokens(path):
     return set(re.split(r"[^a-z0-9_]+", path.removesuffix(".sh").lower()))
 
 
+MAX_ROUNDS = 300        # so viele fertige Runden bleiben im Speicher
+
+
 def base_name(test):
     """Name im Testrunner: ohne die Nummer, die parse_log Doppelten gibt."""
     return test.split("#")[0]
@@ -136,9 +139,9 @@ class Scheduler:
         self.import_old()
         # Die letzten 300 und alles, woran noch gearbeitet wird
         self.rounds = {r["id"]: json.loads(r["doc"]) for r in self.db.execute(
-            """SELECT * FROM rounds WHERE id IN (SELECT id FROM rounds ORDER BY id DESC LIMIT 300)
+            """SELECT * FROM rounds WHERE id IN (SELECT id FROM rounds ORDER BY id DESC LIMIT ?)
                OR id IN (SELECT round FROM jobs WHERE state != 'done')
-               OR doc LIKE '%"state": "running"%' OR doc LIKE '%"state": "waiting"%' ORDER BY id""")}
+               OR doc LIKE '%"state": "running"%' OR doc LIKE '%"state": "waiting"%' ORDER BY id""", (MAX_ROUNDS,))}
 
     # ------------------------------------------------------------ Hilfen
 
@@ -194,7 +197,7 @@ class Scheduler:
         return p.stdout.strip()
 
     def head(self, repo, ref):
-        out = self.git(repo, "ls-remote", "origin", f"refs/heads/{ref}").split()
+        out = self.git(repo, "ls-remote", "origin", f"refs/heads/{ref}", timeout=20).split()
         if not out:
             raise ValueError(f"{repo} hat keinen Branch {ref}")
         return out[0]
@@ -227,7 +230,6 @@ class Scheduler:
         Stand zeigen: ein Push in beide Repos kurz nacheinander wird so eine."""
         if time.time() - self.last_poll < self.cfg.poll:
             return
-        self.last_poll = time.time()
         try:
             heads = [self.head(repo, "master") for repo in REPOS]
             same, self.candidate = heads == self.candidate, heads
@@ -238,6 +240,7 @@ class Scheduler:
             # Netz oder GitHub weg: beim nächsten Mal wieder versuchen
             self.error = f"{time.strftime('%d.%m. %H:%M')} UTC: {e}"[:300]
             print(self.error, flush=True)
+        self.last_poll = time.time()
 
     def changed(self, heads):
         for repo, sha in zip(REPOS, heads):
@@ -274,7 +277,7 @@ class Scheduler:
         trees = {}
         for repo in IMAGES:
             p = subprocess.run(["git", "ls-remote", f"https://github.com/lordrasmus/{repo}.git",
-                                "refs/heads/main"], stdout=subprocess.PIPE, text=True, timeout=60)
+                                "refs/heads/main"], stdout=subprocess.PIPE, text=True, timeout=20)
             if not p.stdout:
                 raise OSError(f"{repo}: Stand nicht lesbar")
             head = p.stdout.split()[0]
@@ -335,7 +338,7 @@ class Scheduler:
     def new_round(self, uclibc, test, trees, paths=(), targets=None):
         now = time.time()
         rid = time.strftime("%Y%m%d-%H%M%S", time.gmtime(now))
-        while rid in self.rounds:
+        while rid <= next(reversed(self.rounds), ""):   # auch wenn die Uhr zurücksprang
             now += 1
             rid = time.strftime("%Y%m%d-%H%M%S", time.gmtime(now))
         first = targets or self.first_stage(paths)
@@ -839,24 +842,25 @@ class Scheduler:
     # ------------------------------------------------------------ Dienst
 
     def clean(self):
-        """Alte Arbeitsverzeichnisse löschen, nur die eigenen aus der Datenbank,
-        und Fassungen im Cache, die lange kein Target mehr brauchte."""
+        """Einmal je Stunde: alte Arbeitsverzeichnisse, Fassungen im Cache, die
+        lange kein Target brauchte, und fertige Runden aus dem Speicher."""
         if time.time() - self.last_clean < 3600:
             return
         self.last_clean = time.time()
-        old = time.time() - self.cfg.keep_work
-        work = self.cfg.base / "work"
-        for j in self.db.execute("SELECT * FROM jobs WHERE state = 'done' AND finished < ? "
-                                 "AND out IS NOT NULL", (old,)).fetchall():
-            for n in range(j["attempt"] + 1):
-                shutil.rmtree(work / f"{j['id']}-{n}-{j['target']}", ignore_errors=True)
-            with self.db:
-                self.db.execute("UPDATE jobs SET out = NULL WHERE id = ?", (j["id"],))
-        for f in (self.cfg.base / "cache").glob("*/*/**/*"):
-            blob = f.relative_to(self.cfg.base / "cache").parts[1]
-            if re.fullmatch("[0-9a-f]{12}", blob) and f.is_file() \
-                    and f.stat().st_mtime < time.time() - self.cfg.keep_cache:
+        base, now = self.cfg.base, time.time()
+        busy = {Path(j["out"]) for j in self.jobs("running")}
+        for d in (base / "work").glob("*"):
+            if d.is_dir() and d not in busy and d.stat().st_mtime < now - self.cfg.keep_work:
+                shutil.rmtree(d, ignore_errors=True)
+        for f in (base / "cache").glob("*/*/**/*"):
+            if re.fullmatch("[0-9a-f]{12}", f.relative_to(base / "cache").parts[1]) \
+                    and f.is_file() and f.stat().st_mtime < now - self.cfg.keep_cache:
                 f.unlink(missing_ok=True)
+        need = {j["round"] for s in ("queued", "running") for j in self.jobs(s)}
+        for rid, r in list(self.rounds.items())[:-MAX_ROUNDS]:
+            if rid not in need and r["state"] != "running" and rid not in self.web.changed \
+                    and all(h["state"] == "done" for h in r.get("hunts", [])):
+                del self.rounds[rid]
 
     def publish(self, now=False):
         if not now and not self.web.due():

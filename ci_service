@@ -37,12 +37,12 @@ class Updater:
         self.versions, self.bad, self.last = base / "versions", None, 0
 
     def git(self, *args):
-        return subprocess.run(["git", "-C", str(self.repo), *args], check=True, timeout=120,
+        return subprocess.run(["git", "-C", str(self.repo), *args], check=True, timeout=30,
                               stdout=subprocess.PIPE, text=True).stdout.strip()
 
     def update(self, scheduler):
         """True, wenn eine neue Fassung bereitsteht."""
-        if time.time() - self.last < 60 or ROOT.parent != self.versions:
+        if time.time() - self.last < 120 or ROOT.parent != self.versions:
             return False
         self.last = time.time()
         try:
