@@ -52,9 +52,13 @@ button:focus-visible,input:focus-visible,a:focus-visible { outline:2px solid var
 .infra .ic { color:var(--warn) } .running .ic { color:var(--run) } .queued { opacity:.55 }
 td button.new { background:var(--bad); color:#fff } td button.new .ic { color:#fff }
 dialog { background:var(--surface); color:inherit; border:1px solid var(--line); border-radius:10px;
-  width:min(960px,94vw); max-height:86vh; padding:18px } dialog::backdrop { background:rgba(0,0,0,.45) }
+  width:min(1200px,96vw); max-width:none; max-height:none; padding:18px }
+dialog[open] { display:flex; flex-direction:column } dialog:has(#log:not([hidden])) { height:92vh }
+#info { flex:none; max-height:35vh; overflow:auto } #log { flex:1; min-height:0 }
+.foot { flex:none; display:flex; flex-wrap:wrap; gap:6px 14px; align-items:center }
+html:has(dialog[open]) { overflow:hidden; scrollbar-gutter:stable } dialog::backdrop { background:rgba(0,0,0,.45) }
 pre { font:12px/1.4 ui-monospace,monospace; background:var(--page); padding:10px; border-radius:6px;
-  max-height:46vh; overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere; margin:12px 0 0 }
+  overflow:auto; overscroll-behavior:contain; white-space:pre-wrap; overflow-wrap:anywhere; margin:12px 0 }
 .link { font:inherit; background:none; border:0; padding:0; color:inherit; cursor:pointer; text-align:left; overflow-wrap:anywhere }
 .link:hover { text-decoration:underline }
 dialog button { font:inherit; padding:4px 12px }
@@ -73,7 +77,9 @@ dialog button { font:inherit; padding:4px 12px }
 <label><input type="checkbox" id="odd"> nur mit Rot in einer der Runden</label>
 <span class="muted">✓ grün · ✗ rot mit Zahl der Fehler · roter Grund = neu rot · ! Infrastruktur · ▶ läuft</span></div>
 <div class="wrap"><table id="grid"></table></div></section>
-<dialog id="detail"></dialog>
+<dialog id="detail"><div id="info"></div><pre id="log" tabindex="0"></pre>
+<div class="foot"><button id="close">Schließen</button><a id="raw">Log einzeln öffnen</a>
+<span id="follow" class="muted"></span><span id="lognote" class="stale"></span></div></dialog>
 </main>
 <script>
 "use strict";
@@ -83,7 +89,7 @@ const WORD = {pass:"grün", tests:"Tests rot", suite:"Suite nicht durchgelaufen"
 const PHASE = {infos:"vorbereiten", build:"baut uClibc-ng", rootfs:"baut Testsuite und Rootfs",
   devel_pack:"packt Devel-Package", cpio:"schreibt Rootfs ins Kernel-Image", qemu:"testet in qemu"};
 const $ = id => document.getElementById(id);
-let data = null, open = null;   // open: [Target, Runden-id] im Dialog
+let data = null, open = null;   // open: was der Dialog zeigt
 
 // Alles über textContent: Commit-Titel und Testnamen sind fremder Text.
 function el(tag, attrs, ...kids) {
@@ -105,43 +111,61 @@ const commit = (repo, c) => el("div", {}, el("a", {class:"mono", href:`https://g
 const step = e => e.phase === "qemu" && e.test
   ? `${e.test}, ${e.done}${e.total ? " von " + e.total : ""}${e.fails.length ? `, ${e.fails.length} rot` : ""}` : PHASE[e.phase] || e.phase;
 
-async function text(url) {
-  const res = await fetch(url + "?" + Date.now(), {cache:"no-store"});
-  if (!res.ok) throw new Error("HTTP " + res.status);
-  return res;
-}
-// Laufend: letzte Zeilen aus live.json, bei jedem Laden neu. Fertig: das ganze Log.
-async function showLog(name, e) {
-  const pre = $("log"), key = open + "", end = pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 30;
-  let t;
+// Offenes Log. Geholt wird immer nur, was seit dem letzten Mal dazukam; Neues
+// wird unten angehängt. Mitgescrollt wird nur, wenn man ganz unten steht.
+const atEnd = p => p.scrollTop + p.clientHeight >= p.scrollHeight - 5;
+const toEnd = () => { $("log").scrollTop = $("log").scrollHeight; };
+async function pull() {
+  const o = open, pre = $("log");
+  if (!o || !o.log || o.busy) return;
+  o.busy = true;
   try {
-    t = e.status === "running" ? ((await (await text("live.json")).json())[name] || []).join("\n") : await (await text(e.log)).text();
-  } catch (x) { t = "Log noch nicht da: " + x.message; }
-  if (open + "" !== key) return;
-  pre.textContent = t.replace(/\x1b\[[0-9;]*m/g, "") || "noch keine Ausgabe";
-  if (end) pre.scrollTop = pre.scrollHeight;
+    const res = await fetch(o.log, {cache:"no-store", headers:{Range:`bytes=${o.pos}-`}});
+    const size = +(res.headers.get("Content-Range") || "").split("/")[1];
+    if (res.status === 416) {                    // nichts Neues, oder neu begonnen
+      if (size < o.pos && o === open) { o.pos = 0; o.dec = new TextDecoder(); pre.textContent = ""; }
+    } else if (!res.ok) throw new Error("HTTP " + res.status);
+    else {
+      const buf = await res.arrayBuffer();
+      if (o !== open) return;
+      if (res.status === 200) { o.pos = 0; o.dec = new TextDecoder(); pre.textContent = ""; }
+      const follow = o.pos === 0 || atEnd(pre);
+      o.pos += buf.byteLength;
+      pre.append(o.dec.decode(buf, {stream:true}).replace(/\x1b\[[0-9;]*m|\r/g, ""));
+      if (follow) toEnd();
+    }
+    $("lognote").textContent = "";
+  } catch (x) {
+    if (o === open) $("lognote").textContent = "Log nicht lesbar: " + x.message;
+  } finally { o.busy = false; mark(); }
 }
-function detail(name, round, e) {
-  const d = $("detail"), same = open + "" === [name, round.id] + "", old = same && $("log");
-  open = [name, round.id];
-  const pre = e.status === "running" || e.log ? old || el("pre", {id:"log", tabindex:"0"}, "lädt …") : null;
+function mark() {
+  const pre = $("log"), run = open && open.running;
+  $("follow").textContent = !run ? "" : atEnd(pre) ? "folgt dem Log" : "angehalten, Ende-Taste folgt wieder";
+}
+function info(name, round, e) {
   const list = (title, items) => items && items.length
-    ? el("div", {}, el("h2", {style:"margin-top:12px"}, title), el("ul", {}, ...items.map(t => el("li", {class:"mono"}, t)))) : null;
-  const pos = old ? old.scrollTop : 0;
-  d.replaceChildren(...[el("h2", {}, name),
+    ? el("div", {}, title + ": ", el("span", {class:"mono"}, items.join(", "))) : null;
+  open.running = e.status === "running"; open.log = e.log;
+  $("info").replaceChildren(...[el("h2", {}, name),
     el("div", {class:kind(e)}, el("span", {class:"ic"}, icon(e)), " " + WORD[e.status] +
       (e.counts ? ` (${e.counts[0]} pass, ${e.counts[1]} fail, ${e.counts[2]} skip)` : "") +
-      (e.seconds ? `, ${min(e.seconds)}` : "")),
-    e.status === "running" ? el("div", {class:"muted"}, step(e)) : null,
+      (e.seconds ? `, ${min(e.seconds)}` : "") + (open.running ? ": " + step(e) : "")),
     e.reason ? el("div", {class:"muted"}, e.reason) : null,
-    el("div", {style:"margin-top:10px"}, commit("uclibc-ng", round.uclibc), commit("uclibc-ng-test", round.test)),
-    list("Neu rot", e.status === "tests" ? e.new : null), list("Alle Fehler", e.fails), pre,
-    el("div", {style:"margin-top:14px;display:flex;gap:14px;align-items:center"},
-      e.log ? el("a", {href:e.log}, "Log einzeln öffnen") : null, el("button", {onclick:() => d.close()}, "Schließen"))].filter(Boolean));
-  if (old) old.scrollTop = pos;     // Umhängen setzt die Position zurück
-  if (!d.open) d.showModal();
-  if (pre && !(same && e.status !== "running" && d.dataset.done === e.log)) showLog(name, e);
-  d.dataset.done = e.status === "running" ? "" : e.log || "";
+    commit("uclibc-ng", round.uclibc), commit("uclibc-ng-test", round.test),
+    list("Neu rot", e.status === "tests" ? e.new : null), list("Alle Fehler", e.fails)].filter(Boolean));
+  $("log").hidden = !e.log;
+  $("raw").hidden = !e.log;
+  if (e.log) $("raw").href = e.log;
+  mark();
+}
+function detail(name, round, e) {
+  open = {name, round:round.id, pos:0, dec:new TextDecoder()};
+  $("log").textContent = $("lognote").textContent = "";
+  info(name, round, e);
+  $("detail").showModal();
+  $("log").focus();                // Pfeile, Bild auf/ab, Pos1, Ende gehen ans Log
+  pull();
 }
 
 function draw() {
@@ -179,8 +203,9 @@ function draw() {
     ...(last.length ? [] : [el("li", {class:"muted"}, "nichts")]));
   grid();
   if (open) {
-    const o = rounds.find(x => x.id === open[1]);
-    if (o && o.targets[open[0]]) detail(open[0], o, o.targets[open[0]]);
+    const o = rounds.find(x => x.id === open.round);
+    if (o && o.targets[open.name]) info(open.name, o, o.targets[open.name]);
+    pull();
   }
 }
 
@@ -204,7 +229,9 @@ function grid() {
 
 async function load() {
   try {
-    data = await (await text("status.json")).json();
+    const res = await fetch("status.json", {cache:"no-store"});
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    data = await res.json();
     draw();
   } catch (e) {
     $("updated").textContent = "status.json nicht lesbar: " + e.message;
@@ -214,6 +241,13 @@ async function load() {
 $("filter").oninput = $("odd").onchange = () => data && grid();
 load();
 setInterval(load, 5000);
-$("detail").onclose = () => open = null;
+$("detail").onclose = () => { open = null; $("log").textContent = ""; };
+$("close").onclick = () => $("detail").close();
+$("log").onscroll = mark;
+// Pos1/Ende auch, wenn gerade ein Knopf den Fokus hat
+$("detail").onkeydown = ev => {
+  if (ev.key === "End") toEnd(); else if (ev.key === "Home") $("log").scrollTop = 0; else return;
+  ev.preventDefault();
+};
 </script>
 </body></html>

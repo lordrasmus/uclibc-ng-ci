@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
   push:
     branches: [master]
-    paths: [web/**, .github/workflows/web.yml]
+    paths: [web/**, logpump.py, .github/workflows/web.yml]
 
 permissions:
   contents: read
@@ -27,5 +27,19 @@ jobs:
           date +%s > upload-check.txt
           python3 tools/upload.py upload-check.txt ci upload-check.log
           curl -sSf "https://uclibc-ng.tangotanzen.de/ci/upload-check.log?$RANDOM" | cmp - upload-check.txt
+          python3 tools/upload.py web/append.php ci append.php
+          python3 tools/upload.py web/.htaccess ci .htaccess
+          # Was hier hochgeladen wurde, muss auch anhängen können.
+          python3 - <<'E'
+          import os, sys
+          sys.path.insert(0, ".")
+          from logpump import http_post
+          post = http_post(os.environ["UPLOAD_KEY"])
+          n = "99-upload-check.log"
+          got = [post(n, 0, b"eins\n"), post(n, 5, b"zwei\n"), post(n, 5, b"drei\n"), post(n, 99, b"x"),
+                 http_post("falsch")(n, 0, b"x")]
+          print(got); assert got == [200, 200, 200, 409, 403]
+          E
+          [ "$(curl -sSf --compressed -r 5- https://uclibc-ng.tangotanzen.de/ci/99-upload-check.log)" = drei ]
           python3 tools/upload.py web/index.html ci index.html
           curl -sSf "https://uclibc-ng.tangotanzen.de/ci/index.html?$RANDOM" | cmp - web/index.html

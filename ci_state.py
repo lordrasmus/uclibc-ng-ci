@@ -6,11 +6,11 @@ status.json:
             uclibc/test je {sha, subject}, targets {name: Eintrag}
   Eintrag   status: queued|running|pass|tests|suite|build|rootfs|infra
             phase/since (nur running), counts [pass, fail, skip], fails, reason,
-            seconds, at (fertig um), log (Dateiname neben status.json)
+            seconds, at (fertig um), log (Dateiname neben status.json, wächst
+            während des Laufs)
             in qemu dazu test (läuft gerade), done, total (aus der letzten
             Runde) und fails (bisher)
   load      Last des Rechners
-live.json: {Target: die letzten Zeilen des laufenden Schritts}
             new: bei Rot, was gegenüber dem letzten Ergebnis neu ist
                  (Testnamen, oder [status]); [] = genauso rot wie vorher,
                  fehlt = kein Vergleich möglich
@@ -23,6 +23,8 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+
+from logpump import LogPump, http_post
 
 RED = ("tests", "suite", "build", "rootfs")
 KEEP = 12
@@ -89,8 +91,12 @@ class State:
                       "slot": (self.old[0].get("slot", 0) + 1) % KEEP if self.old else 0,
                       "targets": {t: {"status": "queued"} for t in targets}}
         self.last_publish = 0
-        self.uploading = {}
+        self.uploading = None
         self.outs = {}
+        self.pump = None
+        if upload:
+            self.pump = LogPump(http_post(os.environ["UPLOAD_KEY"]))
+            self.pump.thread.start()
         self.publish(True)
 
     @staticmethod
@@ -111,24 +117,25 @@ class State:
         self.outs[target] = out
         e = self.round["targets"][target]
         if e.get("phase") != phase:
-            self.round["targets"][target] = {"status": "running", "phase": phase,
-                                             "since": e.get("since", int(time.time()))}
+            e = {"status": "running", "phase": phase, "since": e.get("since", int(time.time()))}
+            self.round["targets"][target] = e
+            # Erst ab dem ersten Schritt, vorher liegen dort noch alte Logs
+            if self.pump and phase != "vorbereiten":
+                e["log"] = self.log_name(target)
+                self.pump.add(e["log"], out)
+
+    def log_name(self, target):
+        return f"{self.round['slot']:02d}-{target}.log"
 
     def observe(self):
-        """Fortschritt und letzte Zeilen der laufenden Targets."""
-        live = {}
+        """Fortschritt der laufenden Targets."""
         for target, out in self.outs.items():
             e = self.round["targets"][target]
             if e["phase"] == "qemu":
-                log = tail(out / "src" / "log.txt", 1 << 20)
-                e.update(progress(log))
+                e.update(progress(tail(out / "src" / "log.txt", 1 << 20)))
                 before = self.before(target)
                 if before and "counts" in before:
                     e["total"] = sum(before["counts"])
-            else:
-                log = tail(out / f"{e['phase']}.log", 8192)
-            live[target] = [x[:300] for x in log[-8192:].splitlines()[-30:]]
-        return live
 
     def finished(self, result, out):
         self.outs.pop(result["target"], None)
@@ -140,18 +147,18 @@ class State:
             e["counts"] = [result["counts"][k] for k in ("PASS", "FAIL", "SKIP")]
             e["fails"] = [n for n, t in result["tests"].items() if t[0] == "FAIL"]
         compare(e, self.before(result["target"]))
-        first = {"build": "build.log", "rootfs": "rootfs.log"}.get(e["status"], "guest.log")
-        for log in (out / first, out / "qemu.log", out / "rootfs.log", out / "build.log"):
-            if log.exists() and log.stat().st_size:
-                e["log"] = f"{self.round['slot']:02d}-{result['target']}.log"
-                self.send(log, e["log"])
-                break
+        if self.pump and (out / "infos.log").exists():
+            e["log"] = self.log_name(result["target"])
+            self.pump.add(e["log"], out)
+            self.pump.done(e["log"])
         self.round["targets"][result["target"]] = e
         self.publish()
 
     def finish(self, state):
         self.close(self.round, state)
         self.publish(True)
+        if self.pump:
+            self.pump.finish()
         for p in self.uploads:
             try:
                 p.wait(120)
@@ -163,21 +170,18 @@ class State:
         if not now and time.monotonic() - self.last_publish < INTERVAL:
             return
         self.last_publish = time.monotonic()
-        live = self.observe()
+        self.observe()
         write_json(self.rounds / f"{self.round['id']}.json", self.round)
         status = self.root / "status.json"
         write_json(status, {"updated": int(time.time()), "load": round(os.getloadavg()[0]),
                             "rounds": [self.round] + self.old})
-        write_json(self.root / "live.json", live)
-        for name in ("status.json", "live.json"):
-            # Nie zwei zugleich: ein verspäteter Versuch würde den neueren
-            # Stand auf dem Server überschreiben.
-            p = self.uploading.get(name)
-            if p and p.poll() is None:
-                if not now:
-                    continue
-                p.wait()
-            self.uploading[name] = self.send(self.root / name, name)
+        # Nie zwei zugleich: ein verspäteter Versuch würde den neueren Stand
+        # auf dem Server überschreiben.
+        if self.uploading and self.uploading.poll() is None:
+            if not now:
+                return
+            self.uploading.wait()
+        self.uploading = self.send(status, "status.json")
 
     def send(self, path, name):
         if not self.upload:
