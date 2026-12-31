@@ -1,0 +1,173 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>uClibc-ng CI</title>
+<style>
+:root { color-scheme: light dark;
+  --page:#f6f6f6; --surface:#fff; --text:#191919; --muted:#666; --line:#e7e7e7;
+  --good:#0aac23; --warn:#fbb315; --bad:#dc3c3d; --run:#2a78d6; --soft:rgba(127,127,127,.12); }
+@media (prefers-color-scheme: dark) { :root {
+  --page:#101010; --surface:#191919; --text:#efefef; --muted:#9c9c9c; --line:#303030; --run:#5b9ff0; } }
+* { box-sizing:border-box }
+body { margin:0; padding:20px 16px 60px; background:var(--page); color:var(--text);
+  font:14px/1.45 system-ui,sans-serif }
+main { max-width:1400px; margin:auto }
+h1 { font-size:20px; margin:0 } h2 { font-size:15px; margin:0 0 8px }
+code,.mono { font-family:ui-monospace,monospace; font-size:12.5px }
+.muted { color:var(--muted) } a { color:inherit }
+header { display:flex; flex-wrap:wrap; gap:4px 16px; align-items:baseline; margin-bottom:14px }
+section { background:var(--surface); border:1px solid var(--line); border-radius:8px; padding:14px; margin-bottom:14px }
+.stale { color:var(--bad); font-weight:600 }
+.tiles { display:flex; flex-wrap:wrap; gap:8px 28px; margin:12px 0 }
+.tile b { display:block; font-size:26px; line-height:1.1; font-variant-numeric:tabular-nums }
+.bar { display:flex; gap:2px; height:8px; margin-top:4px } .bar i { border-radius:2px; min-width:3px }
+.cols { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,420px),1fr)); gap:14px }
+.cols section { margin:0 } .cols { margin-bottom:14px }
+ul { list-style:none; margin:0; padding:0; max-height:340px; overflow:auto }
+li { padding:5px 0; border-top:1px solid var(--line); overflow-wrap:anywhere } li:first-child { border:0 }
+.row { display:flex; justify-content:space-between; gap:12px }
+.row span:last-child { white-space:nowrap }
+.controls { display:flex; flex-wrap:wrap; gap:8px 16px; align-items:center; margin-bottom:10px }
+input[type=search] { font:inherit; padding:5px 9px; border:1px solid var(--line); border-radius:6px;
+  background:var(--page); color:inherit; width:min(100%,300px) }
+.wrap { overflow:auto; max-height:80vh }
+table { border-collapse:separate; border-spacing:0 }
+th,td { padding:2px 4px; text-align:left; white-space:nowrap; border-bottom:1px solid var(--line) }
+thead th { position:sticky; top:0; background:var(--surface); z-index:1; font-weight:500; vertical-align:bottom }
+tbody th { position:sticky; left:0; background:var(--surface); font-weight:400 }
+thead th:first-child { left:0; z-index:2 }
+td button { font:inherit; font-variant-numeric:tabular-nums; min-width:58px; padding:2px 7px; border:1px solid transparent;
+  border-radius:4px; cursor:pointer; background:var(--soft); color:inherit; text-align:left }
+td button:hover { border-color:var(--muted) }
+button:focus-visible,input:focus-visible,a:focus-visible { outline:2px solid var(--run); outline-offset:1px }
+.ic { font-weight:700 } .pass .ic { color:var(--good) } .red .ic { color:var(--bad) }
+.infra .ic { color:var(--warn) } .running .ic { color:var(--run) } .queued { opacity:.55 }
+td button.new { background:var(--bad); color:#fff } td button.new .ic { color:#fff }
+dialog { background:var(--surface); color:inherit; border:1px solid var(--line); border-radius:10px;
+  width:min(720px,94vw); max-height:86vh; padding:18px } dialog::backdrop { background:rgba(0,0,0,.45) }
+dialog button { font:inherit; padding:4px 12px }
+@media (max-width:640px) { tbody th { max-width:46vw; overflow:hidden; text-overflow:ellipsis } }
+</style>
+</head>
+<body><main>
+<header><h1>uClibc-ng CI</h1><span id="updated" class="muted">lädt …</span>
+<a class="muted" href="status.json">status.json</a></header>
+<section id="round" aria-live="off"></section>
+<div class="cols"><section><h2>Neu rot</h2><ul id="new"></ul></section>
+<section><h2>Läuft gerade</h2><ul id="running"></ul></section></div>
+<section><h2>Alle Targets</h2>
+<div class="controls"><input type="search" id="filter" placeholder="Target filtern" aria-label="Target filtern">
+<label><input type="checkbox" id="odd"> nur mit Rot in einer der Runden</label>
+<span class="muted">✓ grün · ✗ rot mit Zahl der Fehler · roter Grund = neu rot · ! Infrastruktur · ▶ läuft</span></div>
+<div class="wrap"><table id="grid"></table></div></section>
+<dialog id="detail"></dialog>
+</main>
+<script>
+"use strict";
+const RED = ["tests", "suite", "build", "rootfs"];
+const WORD = {pass:"grün", tests:"Tests rot", suite:"Suite nicht durchgelaufen", build:"Bau rot",
+  rootfs:"Rootfs-Bau rot", infra:"Infrastruktur", running:"läuft", queued:"wartet"};
+const PHASE = {infos:"vorbereiten", build:"baut uClibc-ng", rootfs:"baut Testsuite und Rootfs",
+  devel_pack:"packt Devel-Package", cpio:"schreibt Rootfs ins Kernel-Image", qemu:"testet in qemu"};
+const $ = id => document.getElementById(id);
+let data = null;
+
+// Alles über textContent: Commit-Titel und Testnamen sind fremder Text.
+function el(tag, attrs, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) k === "onclick" ? e.onclick = v : e.setAttribute(k, v);
+  e.append(...kids.filter(k => k != null));
+  return e;
+}
+const min = s => s < 60 ? "< 1 min" : Math.round(s / 60) + " min";
+const when = t => new Date(t * 1000).toLocaleString("de-DE", {day:"2-digit", month:"2-digit", hour:"2-digit", minute:"2-digit"});
+const kind = e => RED.includes(e.status) ? "red" : e.status;
+const isNew = e => RED.includes(e.status) && e.new && e.new.length > 0;
+const icon = e => ({pass:"✓", red:"✗", infra:"!", running:"▶", queued:"·"})[kind(e)];
+const label = e => e.status === "tests" ? e.counts[1] : e.status === "suite" ? "Suite" : e.status === "build" ? "Bau"
+  : e.status === "rootfs" ? "Rootfs" : "";
+const commit = (repo, c) => el("div", {}, el("a", {class:"mono", href:`https://github.com/lordrasmus/${repo}/commit/${c.sha}`},
+  c.sha.slice(0, 9)), " " + c.subject);
+
+function detail(name, round, e) {
+  const d = $("detail");
+  const list = (title, items) => items && items.length
+    ? el("div", {}, el("h2", {style:"margin-top:12px"}, title), el("ul", {}, ...items.map(t => el("li", {class:"mono"}, t)))) : null;
+  d.replaceChildren(el("h2", {}, name),
+    el("div", {class:kind(e)}, el("span", {class:"ic"}, icon(e)), " " + WORD[e.status] +
+      (e.counts ? ` (${e.counts[0]} pass, ${e.counts[1]} fail, ${e.counts[2]} skip)` : "") +
+      (e.seconds ? `, ${min(e.seconds)}` : "")),
+    e.reason ? el("div", {class:"muted"}, e.reason) : null,
+    el("div", {style:"margin-top:10px"}, commit("uclibc-ng", round.uclibc), commit("uclibc-ng-test", round.test)),
+    list("Neu rot", e.status === "tests" ? e.new : null), list("Alle Fehler", e.fails),
+    el("div", {style:"margin-top:14px;display:flex;gap:14px;align-items:center"},
+      e.log ? el("a", {href:e.log}, "Log ansehen") : null, el("button", {onclick:() => d.close()}, "Schließen")));
+  d.showModal();
+}
+
+function draw() {
+  const rounds = data.rounds, r = rounds[0], now = Date.now() / 1000, age = now - data.updated;
+  const stale = r && r.state === "running" && age > 180;
+  $("updated").textContent = stale ? `Keine Meldung seit ${min(age)}, der Lauf hängt vielleicht` : "Stand " + when(data.updated);
+  $("updated").className = stale ? "stale" : "muted";
+  if (!r) return;
+  const all = Object.entries(r.targets), n = k => all.filter(([, e]) => kind(e) === k).length;
+  const tiles = [["pass", "✓ grün", "--good"], ["red", "✗ rot", "--bad"], ["infra", "! Infrastruktur", "--warn"],
+    ["running", "▶ läuft", "--run"], ["queued", "wartet", "--line"]].filter(([k]) => n(k) || k === "pass" || k === "red");
+  $("round").replaceChildren(
+    el("h2", {}, ({running:"Laufende Runde", done:"Letzte Runde", aborted:"Letzte Runde (abgebrochen)"})[r.state] +
+      `, ${when(r.started)}, ${min((r.finished || now) - r.started)}`),
+    commit("uclibc-ng", r.uclibc), commit("uclibc-ng-test", r.test),
+    el("div", {class:"tiles"}, ...tiles.map(([k, t]) => el("div", {class:"tile"}, el("b", {}, String(n(k))), t))),
+    el("div", {class:"bar", "aria-hidden":"true"}, ...tiles.filter(([k]) => n(k)).map(([k, , c]) =>
+      el("i", {style:`flex:${n(k)};background:var(${c})`}))));
+
+  const fresh = all.filter(([, e]) => isNew(e));
+  const noBase = all.filter(([, e]) => RED.includes(e.status) && !e.new).length;
+  $("new").replaceChildren(...fresh.map(([t, e]) => el("li", {}, el("div", {}, t),
+      el("div", {class:"mono muted"}, e.status === "tests" ? e.new.join(", ") : e.reason || WORD[e.status]))),
+    ...(noBase ? [el("li", {class:"muted"}, `${noBase} rote Targets ohne früheres Ergebnis zum Vergleichen`)] : []),
+    ...(!fresh.length && !noBase ? [el("li", {class:"muted"}, "nichts")] : []));
+  const run = all.filter(([, e]) => e.status === "running").sort((a, b) => a[1].since - b[1].since);
+  $("running").replaceChildren(...run.map(([t, e]) => el("li", {class:"row"}, el("span", {}, t),
+      el("span", {class:"muted"}, `${PHASE[e.phase] || e.phase}, ${min(now - e.since)}`))),
+    ...(run.length ? [] : [el("li", {class:"muted"}, "nichts")]));
+  grid();
+}
+
+function grid() {
+  const rounds = data.rounds, want = $("filter").value.trim().toLowerCase(), odd = $("odd").checked;
+  const names = [...new Set(rounds.flatMap(r => Object.keys(r.targets)))].sort().filter(t => t.toLowerCase().includes(want)
+    && (!odd || rounds.some(r => r.targets[t] && kind(r.targets[t]) === "red")));
+  $("grid").replaceChildren(
+    el("thead", {}, el("tr", {}, el("th", {}, `${names.length} Targets`), ...rounds.map(r =>
+      el("th", {title:`${r.uclibc.subject}\nTestsuite: ${r.test.subject}`}, el("div", {class:"mono"}, r.uclibc.sha.slice(0, 9)),
+        el("div", {class:"mono muted"}, r.test.sha.slice(0, 9)), el("div", {class:"muted"}, when(r.started)))))),
+    el("tbody", {}, ...names.map(t => el("tr", {}, el("th", {scope:"row", title:t}, t), ...rounds.map(r => {
+      const e = r.targets[t];
+      if (!e) return el("td", {});
+      return el("td", {}, el("button", {class:kind(e) + (isNew(e) ? " new" : ""), onclick:() => detail(t, r, e),
+        title:WORD[e.status] + (e.fails && e.fails.length ? ": " + e.fails.slice(0, 12).join(", ") : ""),
+        "aria-label":`${t}: ${WORD[e.status]}${isNew(e) ? ", neu" : ""}`},
+        el("span", {class:"ic"}, icon(e)), " " + label(e)));
+    })))));
+}
+
+async function load() {
+  try {
+    const res = await fetch("status.json?" + Date.now(), {cache:"no-store"});
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    data = await res.json();
+    draw();
+  } catch (e) {
+    $("updated").textContent = "status.json nicht lesbar: " + e.message;
+    $("updated").className = "stale";
+  }
+}
+$("filter").oninput = $("odd").onchange = () => data && grid();
+load();
+setInterval(load, 20000);
+</script>
+</body></html>

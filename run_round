@@ -17,6 +17,8 @@ from pathlib import Path
 
 import yaml
 
+from ci_state import State
+
 ROOT = Path(__file__).resolve().parent
 
 
@@ -31,6 +33,8 @@ def main():
     ap.add_argument("--work", type=Path, required=True)
     ap.add_argument("--cache", required=True)
     ap.add_argument("--devel-packs", help="an run_target weiterreichen")
+    ap.add_argument("--state", type=Path, required=True,
+                    help="status.json für die Webseite, mit UPLOAD_KEY auch hochladen")
     ap.add_argument("--jobs", default="8")
     ap.add_argument("--parallel", type=int, default=8)
     ap.add_argument("--max-load", type=float, default=0,
@@ -57,6 +61,18 @@ def main():
         raise KeyboardInterrupt
     signal.signal(signal.SIGTERM, stop)
 
+    def info(repo, commit):
+        subject = subprocess.run(["git", "-C", repo, "log", "-1", "--format=%s", commit],
+                                 check=True, stdout=subprocess.PIPE, text=True).stdout.strip()
+        return {"sha": commit, "subject": subject}
+    state = State(args.state, info(args.uclibc_repo, uclibc), info(args.test_repo, test),
+                  todo, bool(os.environ.get("UPLOAD_KEY")))
+    # Bau und Tests haben mit dem Schlüssel nichts zu tun
+    env = {k: v for k, v in os.environ.items() if k != "UPLOAD_KEY"}
+
+    def out(name):
+        return args.work / name / f"{uclibc[:12]}-{test[:12]}"
+
     running, results = {}, []
     last_start = 0.0
     try:
@@ -71,21 +87,28 @@ def main():
                      "--test-repo", args.test_repo, "--work", str(args.work),
                      "--cache", args.cache, "--jobs", args.jobs,
                      *(["--devel-packs", args.devel_packs] if args.devel_packs else [])],
-                    stdout=subprocess.DEVNULL, start_new_session=True)
+                    env=env, stdout=subprocess.DEVNULL, start_new_session=True)
                 last_start = time.monotonic()
             for name, p in list(running.items()):
                 if p.poll() is None:
+                    try:
+                        state.running(name, (out(name) / "phase").read_text())
+                    except OSError:
+                        state.running(name, "vorbereiten")
                     continue
                 del running[name]
-                f = args.work / name / f"{uclibc[:12]}-{test[:12]}" / "result.json"
+                f = out(name) / "result.json"
                 try:
                     r = json.loads(f.read_text())
                 except OSError:
                     r = {"target": name, "status": "infra", "total_seconds": 0,
                          "reason": f"run_target endete mit {p.returncode} ohne Ergebnis"}
                 results.append(r)
+                state.finished(r, out(name))
                 print(f"[{len(results)}/{total}] {r['status'].upper():6} {name}"
                       f" {r['total_seconds'] // 60} min {r['reason'] or ''}", flush=True)
+            if time.monotonic() - state.last_publish >= 20:
+                state.publish()
             time.sleep(1)
     except KeyboardInterrupt:
         # run_target beendet auf SIGTERM seinen ganzen Prozessbaum samt qemu
@@ -93,7 +116,10 @@ def main():
             p.terminate()
         for p in running.values():
             p.wait()
+        state.finish("aborted")
         sys.exit("abgebrochen")
+
+    state.finish("done")
 
     results.sort(key=lambda r: (r["status"] == "pass", r["target"]))
     if args.results:

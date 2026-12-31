@@ -19,6 +19,7 @@ FIELDS = ["toolchain", "gcc_prefix", "kernel_vers", "kernel_dir", "kernel_arch",
 COPY = {
     ".github/tools/run_qemu.py": "tools/run_qemu.py",
     ".github/tools/xtensa-cpio-hack.py": "tools/xtensa-cpio-hack.py",
+    ".github/tools/upload.py": "tools/upload.py",
     ".github/workflows/build_infos.sh": "tools/build_infos.sh",
 }
 

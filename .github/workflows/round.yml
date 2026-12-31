@@ -54,6 +54,7 @@ jobs:
       - name: Targets
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          UPLOAD_KEY: ${{ secrets.UPLOAD_KEY }}
           UCLIBC: ${{ inputs.uclibc }}
           TEST: ${{ inputs.test }}
           TARGETS: ${{ inputs.targets }}
@@ -66,7 +67,7 @@ jobs:
             --test-repo /home/runner/uclibc-ci/uclibc-ng-test \
             --work /home/runner/uclibc-ci/work --cache /home/runner/uclibc-ci/cache \
             --parallel "$PARALLEL" --max-load "$MAX_LOAD" \
-            --devel-packs "$DEVEL_PACKS" \
+            --devel-packs "$DEVEL_PACKS" --state /home/runner/uclibc-ci/state \
             --results "$RUNNER_TEMP/results.json" --summary "$GITHUB_STEP_SUMMARY" -- $TARGETS
       - name: Ergebnisse
         if: always()

@@ -184,6 +184,7 @@ class Run:
     def step(self, name, cmd, timeout):
         """Führt einen Schritt aus, Ausgabe nach <name>.log. Liefert den Exit-Code."""
         print(f"{time.strftime('%H:%M:%S')} {name} ...", flush=True)
+        (self.out / "phase").write_text(name)
         start = time.monotonic()
         with open(self.out / f"{name}.log", "ab") as log:
             p = subprocess.Popen(cmd, cwd=self.src, env=self.env, stdin=subprocess.DEVNULL,
