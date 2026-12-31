@@ -61,6 +61,7 @@ pre { font:12px/1.4 ui-monospace,monospace; background:var(--page); padding:10px
   overflow:auto; overscroll-behavior:contain; white-space:pre-wrap; overflow-wrap:anywhere; margin:12px 0 }
 .link { font:inherit; background:none; border:0; padding:0; color:inherit; cursor:pointer; text-align:left; overflow-wrap:anywhere }
 .link:hover { text-decoration:underline }
+.badge { background:var(--bad); color:#fff; border-radius:4px; padding:0 6px; margin-left:8px; font-size:12px }
 dialog button,#more { font:inherit; padding:4px 12px }
 @media (max-width:640px) { tbody th { max-width:46vw; overflow:hidden; text-overflow:ellipsis } }
 </style>
@@ -69,7 +70,7 @@ dialog button,#more { font:inherit; padding:4px 12px }
 <header><h1>uClibc-ng CI</h1><span id="updated" class="muted">lädt …</span>
 <a class="muted" href="status.json">status.json</a></header>
 <section id="round" aria-live="off"></section>
-<div class="cols"><section><h2>Neu rot</h2><ul id="new"></ul></section>
+<div class="cols"><section><h2 id="redhead">Aktuell rot</h2><ul id="red"></ul></section>
 <section><h2>Zuletzt fertig</h2><ul id="recent"></ul></section></div>
 <section><h2>Läuft gerade</h2><ul id="running"></ul></section>
 <section><h2>Alle Targets</h2>
@@ -203,12 +204,7 @@ function draw() {
     el("div", {class:"bar", "aria-hidden":"true"}, ...tiles.filter(([k]) => n(k)).map(([k, , c]) =>
       el("i", {style:`flex:${n(k)};background:var(${c})`}))));
 
-  const fresh = all.filter(([, e]) => isNew(e));
-  const noBase = all.filter(([, e]) => RED.includes(e.status) && !e.new).length;
-  $("new").replaceChildren(...fresh.map(([t, e]) => el("li", {}, el("div", {}, t),
-      el("div", {class:"mono muted"}, e.status === "tests" ? e.new.join(", ") : e.reason || WORD[e.status]))),
-    ...(noBase ? [el("li", {class:"muted"}, `${noBase} rote Targets ohne früheres Ergebnis zum Vergleichen`)] : []),
-    ...(!fresh.length && !noBase ? [el("li", {class:"muted"}, "nichts")] : []));
+  drawRed();
   const run = all.filter(([, e]) => e.status === "running").sort((a, b) => a[1].since - b[1].since);
   $("running").replaceChildren(...run.map(([t, e]) => el("li", {}, el("div", {class:"row"},
       el("button", {class:"link", onclick:() => detail(t, r, e)}, t), el("span", {class:"muted"}, min(now - e.since))),
@@ -225,6 +221,34 @@ function draw() {
     if (o && o.targets[open.name]) info(open.name, o, o.targets[open.name]);
     pull();
   }
+}
+
+// Was gerade rot ist: je Target das letzte Ergebnis, egal aus welcher Runde.
+// Zusammengefasst nach Test, denn ein Fehler trifft oft viele Targets.
+function drawRed() {
+  const seen = new Set(), groups = new Map();
+  let targets = 0;
+  for (const r of rounds()) for (const [t, e] of Object.entries(r.targets)) {
+    if (seen.has(t) || !(e.status === "pass" || RED.includes(e.status))) continue;
+    seen.add(t);
+    if (e.status === "pass") continue;
+    targets++;
+    for (const n of e.status === "tests" ? e.fails : [WORD[e.status]]) {
+      const fresh = isNew(e) && e.new.includes(e.status === "tests" ? n : e.status);
+      if (!groups.has(n)) groups.set(n, []);
+      groups.get(n).push({t, r, e, fresh});
+    }
+  }
+  const news = g => g.filter(x => x.fresh).length;
+  const list = [...groups].sort(([a, x], [b, y]) => (news(y) > 0) - (news(x) > 0) || y.length - x.length || (a < b ? -1 : 1));
+  $("redhead").textContent = "Aktuell rot" + (targets ? `: ${targets} ${targets === 1 ? "Target" : "Targets"}` : "");
+  $("red").replaceChildren(...list.slice(0, 40).map(([n, g]) => el("li", {},
+      el("div", {}, el("span", {class:"mono"}, n), news(g) ? el("span", {class:"badge"}, "neu") : null),
+      ...g.slice(0, 8).map(x => el("div", {class:"muted"}, el("button", {class:"link", onclick:() => detail(x.t, x.r, x.e)}, x.t),
+        x.fresh && news(g) < g.length ? " (neu)" : "", x.r === data.rounds[0] ? "" : `, Stand ${when(x.r.started)}`)),
+      g.length > 8 ? el("div", {class:"muted"}, `und ${g.length - 8} weitere`) : null)),
+    ...(list.length > 40 ? [el("li", {class:"muted"}, `und ${list.length - 40} weitere Tests`)] : []),
+    ...(list.length ? [] : [el("li", {class:"muted"}, "nichts")]));
 }
 
 // Alle geladenen Runden, neueste zuerst. Eine Runde wandert irgendwann aus
