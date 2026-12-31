@@ -3,3 +3,9 @@ AddDefaultCharset utf-8
 # Die Seite holt von Logs nur das Neue (Range). Gepackt würden die Positionen
 # nicht mehr zur Datei passen.
 SetEnvIf Range . no-gzip
+# Sonst zeigt der Browser nach einer Änderung noch eine Weile die alte Seite
+<IfModule mod_headers.c>
+<FilesMatch "\.html$">
+    Header set Cache-Control "no-cache"
+</FilesMatch>
+</IfModule>
