@@ -268,7 +268,9 @@ async function showTarget(name) {
   const given = (c.qemu_cmd.match(/rootfs\.(ext2|img\.xz|img)/) || [])[1], inKernel = !given;
   const boot = inKernel ? `kernel-${name}.img` : `rootfs-${name}.${given}`;
   const unpack = [qemu + ".xz", ...(given === "img.xz" ? [] : [boot + ".xz"])];
-  const cmd = c.qemu_cmd.replace(/\bkernel\.img\b/g, inKernel ? boot : c.qemu_kernel).replace(/\brootfs\.(ext2|img\.xz|img)/g, boot);
+  const cmd = c.qemu_cmd.replace(/\bkernel\.img\b/g, inKernel ? boot : c.qemu_kernel).replace(/\brootfs\.(ext2|img\.xz|img)/g, boot)
+    // Belegt der Aufruf schon eine Schnittstelle, liegt die Konsole auf der nächsten (tools/run_qemu.py)
+    + (/ -serial /.test(c.qemu_cmd) ? " -serial mon:stdio" : "");
   const file = (url, text) => el("a", {class:"mono", href:url}, text);
   const text = (url, name) => el("button", {class:"link mono", onclick:ev => save(ev, url, name)}, name);
   const row = (k, ...v) => [el("dt", {}, k), el("dd", {}, ...v)];
