@@ -320,7 +320,7 @@ function draw() {
 
   drawRed();
   const run = data.rounds.flatMap(r => Object.entries(r.targets).filter(([, e]) => e.status === "running").map(([t, e]) => [t, e, r]))
-    .sort((a, b) => a[1].since - b[1].since);
+    .sort(([a], [b]) => a < b ? -1 : 1);
   $("running").replaceChildren(...run.map(([t, e, r]) => el("li", {}, el("div", {class:"row"},
       el("button", {class:"link", onclick:() => detail(t, r, e)}, t), el("span", {class:"muted"}, min(now - e.since))),
       el("div", {class:"mono muted step"}, step(e)),
