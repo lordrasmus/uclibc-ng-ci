@@ -26,6 +26,7 @@ ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
 
 from ci_state import Web
+from packs import Packs
 from scheduler import Config, Scheduler
 
 class Updater:
@@ -91,7 +92,8 @@ def serve(cfg):
     key = os.environ.pop("UPLOAD_KEY", None)
     if not key:
         print("UPLOAD_KEY fehlt, die Webseite bekommt nichts", flush=True)
-    s = Scheduler(cfg, Web(cfg.base / "state", key), version=ROOT.name)
+    s = Scheduler(cfg, Web(cfg.base / "state", key), version=ROOT.name,
+                  packs=Packs(cfg.base, key))
     up = Updater(cfg.base)
     stop = []
     signal.signal(signal.SIGTERM, lambda *_: stop.append(1))
@@ -100,6 +102,7 @@ def serve(cfg):
     while not stop and not up.update(s):
         s.tick()
         time.sleep(1)
+    s.packs.close()
     s.web.close()
 
 def status(base):

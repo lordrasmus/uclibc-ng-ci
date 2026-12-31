@@ -10,6 +10,8 @@ CI für uClibc-ng. Getestet wird immer ein festes Paar aus uClibc-ng und
   Architekturen und gerade rote Targets), danach Stufe 2 mit allen übrigen. Neues Rot wird
   wiederholt; bleibt es rot, sucht der Dienst den Commit (`hunt.py`).
   Neue Fassungen dieses Repos holt er sich selbst, wenn deren Tests laufen.
+- Die Devel-Packages für `uc_devel -d` lädt der Dienst bei jedem neuen Stand von uClibc-ng hoch
+  (`packs.py`).
 - Bedienung auf dem Container: `ci_service status|run|abort|pause|resume`
 - Übersicht: <https://uclibc-ng.tangotanzen.de/ci/>, dieselben Daten für Skripte als
   `status.json` daneben (Aufbau in `ci_state.py`). Die Seite selbst ist `web/index.html`.

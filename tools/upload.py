@@ -49,11 +49,11 @@ if len( sys.argv ) > 3:
 for attempt in range(1, TRIES + 1):
     try:
         response = requests.post(url, files=files, timeout=300)
-        if response.status_code < 500:
-            # Ausgabe der Serverantwort
+        # Der Server antwortet auch auf einen falschen Schlüssel mit 200
+        if response.status_code == 200 and "erfolgreich hochgeladen" in response.text:
             print(response.text)
             sys.exit(0)
-        reason = "HTTP " + str(response.status_code)
+        reason = "HTTP " + str(response.status_code) + ": " + response.text[:200]
     except requests.exceptions.RequestException as e:
         reason = str(e)
 

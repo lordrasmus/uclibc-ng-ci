@@ -24,6 +24,7 @@ import yaml
 
 import hunt
 from ci_state import LOG_SLOTS, compare, entry_of, is_red, observe
+from packs import Packs
 
 ROOT = Path(__file__).resolve().parent
 REPOS = ("uclibc-ng", "uclibc-ng-test")
@@ -113,8 +114,9 @@ def base_name(test):
 
 
 class Scheduler:
-    def __init__(self, cfg, web, targets=None, stage1=None, version=""):
+    def __init__(self, cfg, web, targets=None, stage1=None, version="", packs=None):
         self.cfg, self.web, self.version = cfg, web, version
+        self.packs = packs or Packs(cfg.base)
         self.targets = targets or yaml.safe_load((ROOT / "targets.yml").read_text())
         self.stage1 = stage1 or yaml.safe_load((ROOT / "stages.yml").read_text())["stage1"]
         unknown = set(self.stage1) - set(self.targets)
@@ -880,7 +882,7 @@ class Scheduler:
             observe(e, out)
         waiting = self.db.execute("SELECT COUNT(*) FROM jobs WHERE state = 'queued'").fetchone()[0]
         self.web.publish(list(reversed(self.rounds.values())), {"service": {
-            "ci": self.version, "paused": bool(self.meta("paused")), "error": self.disk_error or self.error or self.update_error,
+            "ci": self.version, "paused": bool(self.meta("paused")), "error": self.disk_error or self.error or self.update_error or self.packs.error,
             "waiting": waiting}})
 
     def tick(self):
@@ -891,4 +893,5 @@ class Scheduler:
         self.stages()
         self.start()
         self.clean()
+        self.packs.tick(self.rounds.values(), self.targets)
         self.publish()
