@@ -58,6 +58,13 @@ class PacksTest(unittest.TestCase):
         self.assertIn("t1", p.error)
         self.assertEqual(self.run_all()[0], ["t1k"])
 
+    def test_fehler_haelt_die_anderen_nicht_auf(self):
+        self.pack("t1", 1)
+        self.pack("t2", 1)
+        seen, p = self.run_all("sys.exit('t1' in sys.argv[1])")
+        self.assertEqual(seen, ["t1k", "t2k"])
+        self.assertEqual(list(p.failed), ["devel_pack_t1.tar"])
+
     def test_ohne_schluessel(self):
         self.pack("t1", 1)
         p = packs.Packs(self.base)
