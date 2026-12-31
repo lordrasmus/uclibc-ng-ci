@@ -68,6 +68,8 @@ class Updater:
                     print(p.stdout, flush=True)
                     return False
         except (OSError, subprocess.SubprocessError, IndexError) as e:
+            if isinstance(e, subprocess.TimeoutExpired):
+                self.bad = None     # Netz oder Last, nächstes Mal nochmal
             print("Selbst-Update:", e, flush=True)
             return False
         link = self.base / "current.part"
@@ -147,6 +149,7 @@ def main():
             for state in ("queued", "running"):
                 for j in s.jobs(state):
                     s.order(j)
+            s.hunts()
             print(len(s.targets), "Targets, Stufe 1:", len(s.stage1))
         return
     cmd = {k: v for k, v in vars(args).items() if k != "base"}
