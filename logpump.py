@@ -69,8 +69,9 @@ class LogPump:
 
     def add(self, name, out):
         with self.lock:
-            if name not in self.logs:
+            if name not in self.logs or self.logs[name].out != out:
                 self.logs[name] = Log(out)
+                self.closing.discard(name)
 
     def done(self, name):
         """Target ist fertig: Rest noch übertragen, dann vergessen."""
@@ -101,8 +102,9 @@ class LogPump:
                 continue
             if complete and name in closing:
                 with self.lock:
-                    del self.logs[name]
-                    self.closing.discard(name)
+                    if self.logs[name] is log:      # sonst schon neu vergeben
+                        del self.logs[name]
+                        self.closing.discard(name)
         if failed:
             raise OSError(f"{len(failed)} Logs, z. B. {failed[0]}")
 

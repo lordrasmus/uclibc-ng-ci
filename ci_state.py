@@ -26,12 +26,17 @@ status.json:
                  fehlt = kein Vergleich möglich
             fixed: true, wenn das letzte Ergebnis rot war und dieses grün ist
             checking: true, solange das neue Rot wiederholt wird
+            unchecked: true, wenn es nicht wiederholt wurde (Runde abgelöst oder
+                 Infrastruktur); die nächste Runde vergleicht dann nicht damit
             flaky: Tests, die beim Wiederholen grün waren (zählen nicht als rot)
+            full_only: Tests, die wiederholt nur im vollen Lauf rot sind, allein
+                 aber grün; nach deren Commit wird nicht gesucht
             devel_pack: nur, wenn mit dem Devel-Package etwas nicht stimmt
   hunts     Suche nach dem Commit, der etwas rot gemacht hat:
             {names, targets, target (hier wird gesucht), state: waiting|running|
-             done, steps, left (Commits, die noch in Frage kommen), result}
-            result: {kind: commit|env|flaky|unknown, repo, sha, subject, sure, text}
+             done, steps, left (Commits, die noch in Frage kommen), results}
+            results: je Ursache {names, kind: commit|env|flaky|unknown, repo, sha,
+             subject, text, new_test: der Commit hat den Test erst eingeführt}
   older     ids der Runden, die nicht mehr in rounds stehen, neueste zuerst;
             jede liegt als round-<id>.json daneben
 """
@@ -93,7 +98,9 @@ def compare(entry, here, old, target):
     """Trägt new, red_since und fixed ein. here beschreibt diese Runde, old sind
     die früheren Runden, neueste zuerst."""
     before = [(r, r["targets"][target]) for r in old if target in r["targets"]
-              and (r["targets"][target]["status"] == "pass" or is_red(r["targets"][target]))]
+              and (r["targets"][target]["status"] == "pass" or is_red(r["targets"][target]))
+              # vorläufiges Rot kann noch ein Wackler sein
+              and not r["targets"][target].get("checking") and not r["targets"][target].get("unchecked")]
     if not is_red(entry):
         if entry["status"] == "pass" and before and is_red(before[0][1]):
             entry["fixed"] = True
@@ -157,8 +164,8 @@ class Web:
 
     def __init__(self, root, key=None):
         self.root, self.key = root, key
-        self.last = self.stamp = 0
-        self.sent, self.uploads = {}, {}
+        self.last = -INTERVAL
+        self.sent, self.uploads, self.changed = {}, {}, set()
         self.pump = LogPump(http_post(key)) if key else None
         if self.pump:
             self.pump.thread.start()
@@ -171,21 +178,33 @@ class Web:
         if self.pump:
             self.pump.done(name)
 
-    def publish(self, rounds, extra, now=False):
-        """rounds: neueste zuerst. Auf den Server höchstens alle INTERVAL s."""
-        if not now and time.monotonic() - self.last < INTERVAL:
-            return
+    def due(self):
+        return time.monotonic() - self.last >= INTERVAL
+
+    def publish(self, rounds, extra):
+        """rounds: neueste zuerst."""
         self.last = time.monotonic()
-        # Was aus status.json fällt, einzeln ablegen; die letzten paar bei jeder
-        # Änderung (und nach einem Neustart) nochmal.
-        for r in rounds[KEEP - 1:KEEP + 3]:
+        # Was aus status.json fällt, einzeln ablegen: nach einem Neustart die
+        # letzten paar, sonst alles, was sich geändert hat.
+        for i, r in enumerate(rounds[KEEP - 1:]):
+            if i >= 4 and r["id"] not in self.changed:
+                continue
             f = self.root / f"round-{r['id']}.json"
-            text = json.dumps(r)
-            if self.sent.get(f.name) != text and self.send(f, r):
+            text, p = json.dumps(r), self.uploads.get(f.name)
+            if p and p.poll() == 0 or not self.key and f.name in self.sent:
+                if self.sent[f.name] == text:       # angekommen
+                    self.changed.discard(r["id"])
+                    continue
+            if self.send(f, r):
                 self.sent[f.name] = text
         self.send(self.root / "status.json",
                   {"updated": int(time.time()), "load": round(os.getloadavg()[0]), **extra,
                    "rounds": rounds[:KEEP], "older": [r["id"] for r in rounds[KEEP:]]})
+
+    def close(self):
+        """Vor dem Ende noch die Reste der Logs übertragen."""
+        if self.pump:
+            self.pump.finish(20)
 
     def send(self, path, data):
         write_json(path, data)

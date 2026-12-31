@@ -94,7 +94,9 @@ def blob_sha(path):
 
 
 def download(url, dest):
-    p = subprocess.run(["curl", "-sSfL", "--retry", "5", "--retry-delay", "10",
+    # höchstens 60 s lang unter 1 KB/s, dann neu versuchen statt ewig zu hängen
+    p = subprocess.run(["curl", "-sSfL", "--connect-timeout", "30", "--speed-limit", "1000",
+                        "--speed-time", "60", "--retry", "5", "--retry-delay", "10",
                         "--retry-all-errors", "-o", str(dest), url])
     if p.returncode:
         dest.unlink(missing_ok=True)
@@ -128,13 +130,17 @@ class Cache:
             raise InfraError(f"{repo} hat keine Datei {name}")
         want = tree[name]
         self.used[f"{repo}/{name}"] = want
-        dest = self.root / repo / name
+        # Je Fassung ein eigener Pfad: Runden mit verschiedenem Stand laufen
+        # nebeneinander und dürfen sich die Datei nicht austauschen.
+        dest = self.root / repo / want[:12] / name
         dest.parent.mkdir(parents=True, exist_ok=True)
         with self.lock(f"{repo}/{name}"):
-            for have in [dest] + [s / name for s in self.seeds.get(repo, [])]:
+            for have in [dest, self.root / repo / name] + [s / name for s in self.seeds.get(repo, [])]:
                 if have.is_file() and blob_sha(have) == want:
                     if have != dest:
-                        shutil.copyfile(have, dest)
+                        part = dest.with_name(dest.name + ".part")
+                        shutil.copyfile(have, part)
+                        part.rename(dest)
                     return dest
             part = dest.with_name(dest.name + ".part")
             # Commit statt "main" in der URL: so kann kein veralteter
@@ -305,17 +311,25 @@ def run(args, target, out, result):
     infos = json.loads((src / "infos.json").read_text())
     env.update({k: str(v) for k, v in infos.items()})
 
-    if r.step("build", ["bash", str(ROOT / "steps/build.sh")], 3600):
+    def build(step):
+        rc = r.step(step, ["bash", str(ROOT / f"steps/{step}.sh")], 3600)
+        if rc == 124:           # überlasteter Rechner, sagt nichts über den Commit
+            raise InfraError(f"{step} nach einer Stunde abgebrochen")
+        return rc
+
+    if build("build"):
         raise Red("build", "uClibc-ng baut nicht, siehe build.log")
     if args.until == "build":
         return
-    if r.step("rootfs", ["bash", str(ROOT / "steps/rootfs.sh")], 3600):
+    if build("rootfs"):
         raise Red("rootfs", "Testsuite, Busybox oder Rootfs bauen nicht, siehe rootfs.log")
-    if args.until == "rootfs":
-        return
-    if args.only and not active_tests(src):
-        result.update(status="absent", reason="den Test gibt es hier nicht")
-        return
+    if args.only:
+        n = active_tests(src)
+        if n is None:
+            raise InfraError("Testliste fehlt im Rootfs")
+        if n == 0:
+            result.update(status="absent", reason="den Test gibt es hier nicht")
+            return
 
     def place_images():
         if kernel_img:
@@ -323,7 +337,9 @@ def run(args, target, out, result):
                 shutil.copyfile(path, src / name)
     place_images()
     try:
-        test(args, target, out, result, r, kernel_img, qemu, qemu_xz if kernel_img else None, minutes)
+        embed_rootfs(target, r)
+        if args.until != "rootfs":
+            test(out, result, r, kernel_img, qemu, qemu_xz if kernel_img else None, minutes)
     finally:
         # Nach den Tests und auch bei Rot, aber nicht, wenn wir abgebrochen werden
         if args.devel_packs and not isinstance(sys.exc_info()[1], KeyboardInterrupt):
@@ -362,7 +378,18 @@ def devel_pack(args, out, result, r):
     return said
 
 
-def test(args, target, out, result, r, kernel_img, qemu, qemu_xz, minutes):
+def embed_rootfs(target, r):
+    """Maschinen ohne -initrd: Rootfs in den Platzhalter im Kernel-Image."""
+    hack = [sys.executable, str(ROOT / "tools/xtensa-cpio-hack.py")]
+    if "leon3" in target["qemu_cmd"]:
+        hack += ["16777216", "rootfs.img.xz"]
+    if target.get("qemu_kernel") and ("leon3" in target["qemu_cmd"]
+                                      or target["kernel_arch"] in ("xtensa", "kvx", "csky")):
+        if r.step("cpio", hack, 300):
+            raise Red("rootfs", "Rootfs passt nicht ins Kernel-Image, siehe cpio.log")
+
+
+def test(out, result, r, kernel_img, qemu, qemu_xz, minutes):
     src, tools = out / "src", ROOT / "tools"
     if not kernel_img:
         result["reason"] = "nur gebaut, kein qemu-Kernel"
@@ -373,14 +400,6 @@ def test(args, target, out, result, r, kernel_img, qemu, qemu_xz, minutes):
         if subprocess.run(["xz", "-dc", str(qemu_xz)], stdout=f).returncode:
             raise InfraError(f"{qemu_xz} lässt sich nicht entpacken")
     (src / "qemu-bin" / qemu).chmod(0o755)
-
-    # Maschinen ohne -initrd: Rootfs in den Platzhalter im Kernel-Image
-    hack = [sys.executable, str(tools / "xtensa-cpio-hack.py")]
-    if "leon3" in target["qemu_cmd"]:
-        hack += ["16777216", "rootfs.img.xz"]
-    if "leon3" in target["qemu_cmd"] or target["kernel_arch"] in ("xtensa", "kvx", "csky"):
-        if r.step("cpio", hack, 300):
-            raise Red("rootfs", "Rootfs passt nicht ins Kernel-Image, siehe cpio.log")
 
     r.step("qemu", [sys.executable, str(tools / "run_qemu.py")], (minutes + 10) * 60)
     if (src / "log.txt").exists():
@@ -440,12 +459,25 @@ def main():
     out = args.out.resolve() if args.out else \
         args.work.resolve() / args.target / f"{uclibc[:12]}-{test[:12]}"
     out.mkdir(parents=True, exist_ok=True)
-    lock = open(out / ".lock", "w")
-    try:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
-        print(f"{out}: läuft schon", file=sys.stderr)
+    # Wird gleich geleert, also nur, wenn es wirklich so ein Verzeichnis ist
+    if not (out / ".lock").exists() and {f.name for f in out.iterdir()} - {"run_target.log"}:
+        print(f"{out} ist nicht leer und kein Arbeitsverzeichnis von run_target", file=sys.stderr)
         return 2
+    # Die Sperre hält bis zum Prozessende, daran erkennt der Dienst, dass der
+    # Lauf noch lebt; darin steht die PID.
+    lock = open(out / ".lock", "a")
+    for left in range(9, -1, -1):
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            break
+        except BlockingIOError:
+            if not left:
+                print(f"{out}: läuft schon", file=sys.stderr)
+                return 2
+            time.sleep(0.1)         # der Dienst sieht vielleicht nur kurz nach
+    lock.truncate(0)
+    lock.write(str(os.getpid()))
+    lock.flush()
     for old in out.iterdir():
         if old.name == "src":
             shutil.rmtree(old)

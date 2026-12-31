@@ -17,7 +17,8 @@ def plan(good, bad, seen, commits):
     """good/bad: Paare (uclibc, test). seen: {(uclibc, test, nr): Ausgang}.
     commits(repo, a, b) liefert (Anfang, Liste): die Commits nach Anfang bis
     einschließlich b, älteste zuerst; Anfang ist a oder ein Ersatz dafür, wenn
-    die Historie umgeschrieben wurde.
+    die Historie umgeschrieben wurde. commits(repo, None, m) liefert dasselbe
+    für den Zweig, den der Merge m hereinbringt, oder None, wenn m keiner ist.
 
     Liefert ("need", Messung, Zahl der noch möglichen Commits) oder
     ("done", Ergebnis)."""
@@ -31,6 +32,26 @@ def plan(good, bad, seen, commits):
     def done(kind, text, **more):
         return "done", {"kind": kind, "text": text, **more}
 
+    def search(base, chain):
+        """(letzter grüner, erster roter) oder die Verdächtigen, wenn die
+        Commits dazwischen nicht bauen. base ist grün, chain[-1] rot."""
+        lo, hi = -1, len(chain) - 1
+        while hi - lo > 1:
+            left[0] = hi - lo
+            mid = (lo + hi) // 2
+            for i in sorted(range(lo + 1, hi), key=lambda i: abs(i - mid)):
+                got = ask(*pair(chain[i]))
+                if got != "skip":
+                    break
+            else:
+                return None, chain[lo + 1:hi + 1]
+            if got == "bad":
+                hi = i
+            else:
+                lo = i
+        left[0] = 1
+        return (chain[lo] if lo >= 0 else base), chain[hi]
+
     try:
         # Erst das letzte grüne Paar mit der heutigen Umgebung: ist es jetzt
         # auch rot, liegt es an Toolchain, Kernel-Image oder der CI selbst.
@@ -43,18 +64,20 @@ def plan(good, bad, seen, commits):
         (gu, gt), (bu, bt) = good, bad
         if good == bad:
             return done("flaky", "mit denselben Commits mal grün, mal rot")
+        both = False
         if gu != bu and gt != bt:
             # Beide Repos haben sich geändert: uClibc neu, Testsuite alt
             cross = ask(bu, gt)
             if cross == "bad":
                 bt = gt
-            elif cross == "good":
-                gu = bu
             else:
-                cross = ask(gu, bt)
-                if cross == "skip":
+                other = ask(gu, bt)
+                if cross == other == "skip":
                     return done("unknown", "gemischte Stände der beiden Repos bauen nicht")
-                if cross == "bad":
+                if cross == "good":
+                    both = other == "good"      # einzeln grün, nur zusammen rot
+                    gu = bu
+                elif other == "bad":
                     bu = gu
                 else:
                     gt = bt
@@ -71,26 +94,24 @@ def plan(good, bad, seen, commits):
                                    "gemeinsamer Anfang ist nicht grün", repo=repo)
         if not chain:
             return done("unknown", "der rote Stand ist älter als der grüne", repo=repo)
-        lo, hi = -1, len(chain) - 1         # chain[lo] ist grün, chain[hi] rot
-        while hi - lo > 1:
-            left[0] = hi - lo
-            mid = (lo + hi) // 2
-            for i in sorted(range(lo + 1, hi), key=lambda i: abs(i - mid)):
-                got = ask(*pair(chain[i]))
-                if got != "skip":
-                    break
-            else:
-                return done("unknown", f"einer von {hi - lo} Commits, die dazwischen bauen nicht",
-                            repo=repo, suspects=chain[lo + 1:hi + 1])
-            if got == "bad":
-                hi = i
-            else:
-                lo = i
-        left[0] = 1
-        before = chain[lo] if lo >= 0 else base
-        sure = ask(*pair(chain[hi]), 1) == "bad" and ask(*pair(before), 1) == "good"
-        return done("commit", "zweimal gemessen: davor grün, damit rot" if sure else
-                    "bei der Kontrolle kam etwas anderes heraus, vielleicht ein Wackler",
-                    repo=repo, sha=chain[hi], sure=sure)
+        note = "nur zusammen mit dem neueren Stand des anderen Repos" if both else ""
+        while True:
+            before, culprit = search(base, chain)
+            if before is None:
+                return done("unknown", f"einer von {len(culprit)} Commits, die dazwischen bauen nicht",
+                            repo=repo, suspects=culprit)
+            # Ein Merge: im hereingeholten Zweig weitersuchen
+            inner = commits(repo, None, culprit)
+            if not inner or not inner[1]:
+                break
+            if ask(*pair(inner[1][-1])) != "bad" or ask(*pair(inner[0])) != "good":
+                note = "erst durch den Merge, nicht durch einen einzelnen Commit des Zweigs"
+                break
+            base, chain = inner
+        if ask(*pair(culprit), 1) != "bad":
+            return done("flaky", "bei der Kontrolle war derselbe Commit grün", repo=repo)
+        if ask(*pair(before), 1) != "good":
+            return done("flaky", "bei der Kontrolle war auch der Commit davor rot", repo=repo)
+        return done("commit", note, repo=repo, sha=culprit, before=before)
     except Need as e:
         return "need", e.args[0], left[0]

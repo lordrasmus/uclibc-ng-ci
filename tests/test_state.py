@@ -59,7 +59,7 @@ class StateTest(unittest.TestCase):
 
     def test_viele_runden(self):
         with tempfile.TemporaryDirectory() as d:
-            Web(Path(d)).publish([{"id": str(i)} for i in range(60, 0, -1)], {}, True)
+            Web(Path(d)).publish([{"id": str(i)} for i in range(60, 0, -1)], {})
             s = json.loads((Path(d) / "status.json").read_text())
             self.assertEqual((len(s["rounds"]), len(s["older"]), s["older"][-1]), (12, 48, "1"))
             # die zuletzt herausgefallenen liegen einzeln daneben

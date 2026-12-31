@@ -13,7 +13,7 @@ class HuntTest(unittest.TestCase):
         seen, asked = {}, 0
         def commits(repo, a, b):
             a2 = a if base is None else base
-            return a2, list(range(a2 + 1, b + 1))
+            return None if a is None else (a2, list(range(a2 + 1, b + 1)))
         while True:
             r = hunt.plan(good, bad, seen, commits)
             if r[0] == "done":
@@ -26,7 +26,7 @@ class HuntTest(unittest.TestCase):
     def test_jeder_commit_wird_gefunden(self):
         for culprit in range(1, 31):
             r, n = self.solve((0, 5), (30, 5), lambda u, t, nr: "bad" if u >= culprit else "good")
-            self.assertEqual((r["kind"], r["repo"], r["sha"], r["sure"]), ("commit", "uclibc-ng", culprit, True))
+            self.assertEqual((r["kind"], r["repo"], r["sha"], r["text"]), ("commit", "uclibc-ng", culprit, ""))
             self.assertLessEqual(n, 1 + 5 + 2)
 
     def test_beide_repos_geaendert(self):
@@ -37,6 +37,7 @@ class HuntTest(unittest.TestCase):
         # Neuer Test (ab t=3) deckt einen Fehler auf, den es ab u=5 gibt
         r, _ = self.solve((0, 0), (9, 9), lambda u, t, nr: "bad" if t >= 3 and u >= 5 else "good")
         self.assertEqual((r["repo"], r["sha"]), ("uclibc-ng-test", 3))
+        self.assertIn("nur zusammen", r["text"])
 
     def test_gemischter_stand_baut_nicht(self):
         # uClibc neu mit alter Testsuite geht nicht, andersherum schon
@@ -55,7 +56,9 @@ class HuntTest(unittest.TestCase):
         self.assertEqual(self.solve((0, 0), (5, 0), lambda *a: "bad")[0]["kind"], "env")
         self.assertEqual(self.solve((3, 3), (3, 3), lambda *a: "good")[0]["kind"], "flaky")
         r, _ = self.solve((0, 0), (5, 0), lambda u, t, nr: "good" if nr else "bad" if u >= 3 else "good")
-        self.assertFalse(r["sure"])
+        self.assertEqual(r["kind"], "flaky")
+        # Fehler lässt sich gar nicht nachstellen: keinen Commit beschuldigen
+        self.assertEqual(self.solve((0, 0), (5, 0), lambda *a: "good")[0]["kind"], "flaky")
         r, _ = self.solve((50, 0), (9, 0), lambda u, t, nr: "good" if u == 50 or u < 4 else "bad", base=6)
         self.assertEqual(r["kind"], "unknown")
         r, _ = self.solve((50, 0), (9, 0), lambda u, t, nr: "good" if u == 50 or u < 8 else "bad", base=6)

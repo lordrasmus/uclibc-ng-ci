@@ -6,6 +6,7 @@ Schritt von tick() ist eine Transaktion; geht dabei etwas schief, beendet sich
 der Dienst, und systemd startet ihn mit dem letzten gültigen Stand neu. Die
 laufenden Targets sind eigene Prozesse und überleben das.
 """
+import fcntl
 import json
 import os
 import re
@@ -36,7 +37,7 @@ CREATE TABLE IF NOT EXISTS jobs (
     state TEXT NOT NULL,            -- queued, running, done
     spec TEXT NOT NULL,             -- uclibc, test, only, until, hunt, nr
     attempt INTEGER NOT NULL DEFAULT 0, not_before REAL NOT NULL DEFAULT 0,
-    pid INTEGER, pidstart TEXT, started REAL, finished REAL, out TEXT);
+    started REAL, finished REAL, out TEXT);
 CREATE INDEX IF NOT EXISTS jobs_state ON jobs (state);
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS commands (id INTEGER PRIMARY KEY, cmd TEXT NOT NULL);
@@ -58,8 +59,10 @@ class Config:
     attempt_delay = 120
     full_deadline = 6 * 3600    # so lange darf keine volle Runde fertig werden,
                                 # dann lässt sich eine nicht mehr ablösen
+    max_runtime = 4 * 3600      # danach gilt ein Target als hängengeblieben
+    start_grace = 60            # so lange darf run_target bis zu seiner Sperre brauchen
     keep_work = 14 * 86400
-    run_target = [sys.executable, str(ROOT / "run_target")]
+    run_target = None           # sonst das aus der CI-Fassung der Runde
 
     def __init__(self, **kw):
         for k, v in kw.items():
@@ -67,13 +70,18 @@ class Config:
             setattr(self, k, v)
 
 
-def pid_start(pid):
-    """Startzeit des Prozesses, None wenn er weg oder ein Zombie ist."""
+def holder(out):
+    """PID des run_target, das in out arbeitet, sonst None. Es hält dort bis zu
+    seinem Ende eine Sperre, die der Kernel freigibt, egal wie es stirbt."""
     try:
-        f = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
-    except OSError:
+        with open(Path(out) / ".lock") as f:
+            try:
+                fcntl.flock(f, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                return None
+            except BlockingIOError:
+                return int(f.read() or 0) or None
+    except (OSError, ValueError):
         return None
-    return None if f[0] == "Z" else f[19]
 
 
 def tokens(path):
@@ -102,13 +110,19 @@ class Scheduler:
         self.db.row_factory = sqlite3.Row
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.executescript(SCHEMA)
-        self.children = {}              # pid: Popen, nur damit keine Zombies bleiben
+        self.children = {}              # Job: Popen, damit keine Zombies bleiben
+        self.killed = {}                # Job: wann beendet, weil er zu lange lief
+        self.toggle = False
+        self.lists = {}                 # Targets je CI-Fassung
         self.candidate = None           # Köpfe beim letzten Nachsehen
         self.last_poll = self.last_start = self.last_clean = 0
         self.error = self.update_error = None
         self.import_old()
+        # Die letzten 300 und alles, woran noch gearbeitet wird
         self.rounds = {r["id"]: json.loads(r["doc"]) for r in self.db.execute(
-            "SELECT * FROM (SELECT * FROM rounds ORDER BY id DESC LIMIT 300) ORDER BY id")}
+            """SELECT * FROM rounds WHERE id IN (SELECT id FROM rounds ORDER BY id DESC LIMIT 300)
+               OR id IN (SELECT round FROM jobs WHERE state != 'done')
+               OR doc LIKE '%"state": "running"%' OR doc LIKE '%"state": "waiting"%' ORDER BY id""")}
 
     # ------------------------------------------------------------ Hilfen
 
@@ -138,6 +152,7 @@ class Scheduler:
 
     def save(self, r):
         self.db.execute("INSERT OR REPLACE INTO rounds VALUES (?, ?)", (r["id"], json.dumps(r)))
+        self.web.changed.add(r["id"])
 
     def newest(self):
         """Neueste automatische Runde."""
@@ -162,6 +177,26 @@ class Scheduler:
             raise OSError(f"git {args[0]} in {repo}: {p.stderr.strip()[-300:]}")
         return p.stdout.strip()
 
+    def head(self, repo, ref):
+        out = self.git(repo, "ls-remote", "origin", f"refs/heads/{ref}").split()
+        if not out:
+            raise ValueError(f"{repo} hat keinen Branch {ref}")
+        return out[0]
+
+    def home(self, r):
+        """Die CI-Fassung, mit der die Runde begann: nach einem Selbst-Update
+        sollen ihre übrigen Targets und die Suche genauso messen."""
+        d = self.cfg.base / "versions" / r.get("ci", "-")
+        return d if r.get("ci") and d.is_dir() else ROOT
+
+    def target_list(self, r):
+        d = self.home(r)
+        if d == ROOT:
+            return self.targets
+        if d not in self.lists:
+            self.lists[d] = yaml.safe_load((d / "targets.yml").read_text())
+        return self.lists[d]
+
     @staticmethod
     def close(r, state):
         r["state"], r["finished"] = state, int(time.time())
@@ -178,13 +213,12 @@ class Scheduler:
             return
         self.last_poll = time.time()
         try:
-            heads = [self.git(repo, "ls-remote", "origin", "refs/heads/master").split()[0]
-                     for repo in REPOS]
+            heads = [self.head(repo, "master") for repo in REPOS]
             same, self.candidate = heads == self.candidate, heads
             if same and heads != self.meta("seen"):
                 self.changed(heads)
             self.error = None
-        except (OSError, subprocess.TimeoutExpired, IndexError, ValueError) as e:
+        except (OSError, subprocess.TimeoutExpired, ValueError) as e:
             # Netz oder GitHub weg: beim nächsten Mal wieder versuchen
             self.error = f"{time.strftime('%d.%m. %H:%M')} UTC: {e}"[:300]
             print(self.error, flush=True)
@@ -222,6 +256,8 @@ class Scheduler:
         for repo in IMAGES:
             p = subprocess.run(["git", "ls-remote", f"https://github.com/lordrasmus/{repo}.git",
                                 "refs/heads/main"], stdout=subprocess.PIPE, text=True, timeout=60)
+            if not p.stdout:
+                raise OSError(f"{repo}: Stand nicht lesbar")
             head = p.stdout.split()[0]
             f = self.state / "trees" / f"{repo}-{head}.json"
             if not f.exists():
@@ -273,7 +309,7 @@ class Scheduler:
         last = {}
         for r in reversed(self.rounds.values()):
             for t, e in r["targets"].items():
-                if t in self.targets and (e["status"] == "pass" or is_red(e)):
+                if not r.get("manual") and t in self.targets and (e["status"] == "pass" or is_red(e)):
                     last.setdefault(t, e)
         return sorted((t for t, e in last.items() if is_red(e)), key=self.seconds)[:self.cfg.max_red]
 
@@ -307,25 +343,34 @@ class Scheduler:
         entfällt. Wurde schon lange keine volle Runde mehr fertig, darf eine
         alte zu Ende laufen, sonst käme bei vielen Pushes nie eine durch."""
         overdue = time.time() - self.meta("last_full", 0) > self.cfg.full_deadline
-        for r in self.active():
-            if r.get("manual") or r.get("protected"):
-                overdue = overdue and not r.get("protected")
-                continue
-            if overdue and r["stage"] == 2:
-                r["protected"], overdue = True, False
-                self.save(r)
+        old = [r for r in self.active() if not r.get("manual") and not r.get("superseded")]
+        if overdue and old and not any(r.get("protected") for r in old):
+            old[0]["protected"] = True
+            self.save(old[0])
+        for r in old:
+            if r.get("protected"):
                 continue
             r["superseded"] = True
-            self.db.execute("DELETE FROM jobs WHERE round = ? AND kind = 'round' AND state = 'queued'",
-                            (r["id"],))
+            # Auch das Wiederholen entfällt, das macht die neue Runde: sie
+            # nimmt die roten Targets mit.
+            for j in self.jobs("queued", round=r["id"]):
+                if j["kind"] == "confirm":
+                    self.unchecked(r["targets"][j["target"]])
+                if j["kind"] != "hunt":
+                    self.db.execute("DELETE FROM jobs WHERE id = ?", (j["id"],))
             for t, e in list(r["targets"].items()):
                 if e["status"] == "queued":
                     del r["targets"][t]
             self.save(r)
 
+    @staticmethod
+    def unchecked(e):
+        if e.pop("checking", None):
+            e["unchecked"] = True
+
     def start_stage2(self, r):
         r["stage"] = 2
-        for t in self.targets:
+        for t in self.target_list(r):
             if t not in r["targets"]:
                 r["targets"][t] = {"status": "queued"}
                 self.job(r, t, "round", uclibc=r["uclibc"]["sha"], test=r["test"]["sha"])
@@ -343,7 +388,7 @@ class Scheduler:
             with self.db:
                 if more:        # auch wenn Stufe 1 rot ist
                     self.start_stage2(r)
-                elif r.get("superseded"):
+                elif r.get("superseded") and set(self.target_list(r)) - set(r["targets"]):
                     self.close(r, "superseded")
                 else:
                     self.close(r, "done")
@@ -358,6 +403,10 @@ class Scheduler:
         Stufe 2. Lange Targets zuerst, damit am Ende keines nachläuft."""
         r = self.rounds[j["round"]]
         rank = {"confirm": 0, "hunt": 2}.get(j["kind"], 1 if r["stage"] == 1 else 3)
+        # Jeder zweite Start gehört der geschützten Runde, sonst kämen ihr bei
+        # vielen Pushes immer neue Stufen 1 zuvor.
+        if self.toggle and r.get("protected") and j["kind"] == "round":
+            rank = -1
         return rank, -self.seconds(j["target"]), j["id"]
 
     def start(self):
@@ -373,6 +422,7 @@ class Scheduler:
         if ready:
             self.launch(min(ready, key=self.order))
             self.last_start = time.time()
+            self.toggle = not self.toggle
 
     @staticmethod
     def phase(j):
@@ -383,14 +433,15 @@ class Scheduler:
 
     def launch(self, j):
         r, spec = self.rounds[j["round"]], json.loads(j["spec"])
-        if j["kind"] == "confirm" and self.covered(r, j["target"]):
+        if j["kind"] == "confirm" and not self.missing(r, j["target"]):
             # Inzwischen hat ein anderes Target denselben Fehler bestätigt
             with self.db:
                 self.db.execute("DELETE FROM jobs WHERE id = ?", (j["id"],))
                 self.confirmed(r, j["target"])
             return
         out = self.cfg.base / "work" / f"{j['id']}-{j['attempt']}-{j['target']}"
-        cmd = [*self.cfg.run_target, j["target"], "--uclibc", spec["uclibc"], "--test", spec["test"],
+        tool = self.cfg.run_target or [sys.executable, str(self.home(r) / "run_target")]
+        cmd = [*tool, j["target"], "--uclibc", spec["uclibc"], "--test", spec["test"],
                "--uclibc-repo", str(self.cfg.base / "uclibc-ng"),
                "--test-repo", str(self.cfg.base / "uclibc-ng-test"),
                "--cache", str(self.cfg.base / "cache"), "--trees", r["trees"],
@@ -403,44 +454,58 @@ class Scheduler:
             cmd += ["--devel-packs", str(self.cfg.base / "devel_packs"),
                     "--devel-seq", str(r["started"])]
         # Erst eintragen, dann starten: stirbt der Dienst dazwischen, gilt der
-        # Versuch als verloren und wird wiederholt.
+        # Versuch als verloren und wird wiederholt; stirbt er danach, findet
+        # sich der Prozess über seine Sperre in out wieder.
         with self.db:
-            self.db.execute("UPDATE jobs SET state = 'running', out = ?, started = ?, pid = NULL "
-                            "WHERE id = ?", (str(out), time.time(), j["id"]))
-        out.mkdir(parents=True, exist_ok=True)
-        # Bau und Tests haben mit dem Schlüssel nichts zu tun
-        env = {k: v for k, v in os.environ.items() if k != "UPLOAD_KEY"}
-        with open(out / "run_target.log", "ab") as log:
-            p = subprocess.Popen(cmd, env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=log,
-                                 start_new_session=True)
-        self.children[p.pid] = p
-        with self.db:
-            self.db.execute("UPDATE jobs SET pid = ?, pidstart = ? WHERE id = ?",
-                            (p.pid, pid_start(p.pid), j["id"]))
+            self.db.execute("UPDATE jobs SET state = 'running', out = ?, started = ? WHERE id = ?",
+                            (str(out), time.time(), j["id"]))
             if j["kind"] == "round":
                 r["targets"][j["target"]] = {"status": "running", "phase": "vorbereiten",
                                              "since": int(time.time())}
                 self.save(r)
+        out.mkdir(parents=True, exist_ok=True)
+        # Bau und Tests haben mit dem Schlüssel nichts zu tun
+        env = {k: v for k, v in os.environ.items() if k != "UPLOAD_KEY"}
+        with open(out / "run_target.log", "ab") as log:
+            self.children[j["id"]] = subprocess.Popen(
+                cmd, env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
 
     def alive(self, j):
-        p = self.children.get(j["pid"])
+        p = self.children.get(j["id"])
         if p:
             if p.poll() is None:
                 return True
-            del self.children[j["pid"]]
+            del self.children[j["id"]]
             return False
-        return bool(j["pid"]) and pid_start(j["pid"]) == j["pidstart"]
+        return bool(holder(j["out"])) or (time.time() - j["started"] < self.cfg.start_grace
+                                          and not (Path(j["out"]) / "result.json").exists())
+
+    def kill(self, j, sig=signal.SIGTERM):
+        p = self.children.get(j["id"])
+        pid = p.pid if p else holder(j["out"])
+        try:
+            if pid:
+                os.kill(pid, sig)   # SIGTERM: räumt seinen Prozessbaum selbst ab
+        except ProcessLookupError:
+            pass
 
     def reap(self):
         for j in self.jobs("running"):
             if self.alive(j):
+                if time.time() - j["started"] > self.cfg.max_runtime:
+                    since = self.killed.setdefault(j["id"], time.time())
+                    if since > time.time() - 1:
+                        self.kill(j)
+                    elif time.time() - since > 300:
+                        self.kill(j, signal.SIGKILL)
                 continue
+            why = "hing und wurde abgebrochen" if self.killed.pop(j["id"], None) else \
+                "run_target endete ohne Ergebnis, siehe run_target.log"
             try:
                 result = json.loads((Path(j["out"]) / "result.json").read_text())
             except (OSError, ValueError):
                 result = {"target": j["target"], "status": "infra",
-                          "total_seconds": round(time.time() - j["started"]),
-                          "reason": "run_target endete ohne Ergebnis, siehe run_target.log"}
+                          "total_seconds": round(time.time() - j["started"]), "reason": why}
             shutil.rmtree(Path(j["out"]) / "src", ignore_errors=True)
             with self.db:
                 self.finished(j, result)
@@ -475,8 +540,16 @@ class Scheduler:
     def log_name(self, r, target):
         return f"{r['slot']:02d}-{target}.log"
 
+    def last(self, r, target):
+        """Letztes Ergebnis des Targets vor dieser Runde."""
+        return next((o["targets"][target] for i, o in reversed(self.rounds.items())
+                     if i < r["id"] and not o.get("manual")
+                     and o["targets"].get(target, {}).get("status") in ("pass", "tests")), {})
+
     def compare(self, r, target):
-        old = [o for i, o in reversed(self.rounds.items()) if i < r["id"]]
+        # Runden von Hand testen beliebige Stände, die sagen über die Reihe der
+        # Pushes nichts
+        old = [o for i, o in reversed(self.rounds.items()) if i < r["id"] and not o.get("manual")]
         compare(r["targets"][target], {"round": r["id"], "uclibc": r["uclibc"]["sha"],
                                        "test": r["test"]["sha"]}, old, target)
 
@@ -486,80 +559,110 @@ class Scheduler:
             e["log"] = self.log_name(r, target)
             self.web.log(e["log"], out)
             self.web.log_done(e["log"])
+        self.judge(r, target)
+        self.save(r)
+
+    def judge(self, r, target):
+        """Vergleicht mit früher und lässt neues Rot wiederholen."""
+        e = r["targets"][target]
         self.compare(r, target)
-        if is_red(e) and e.get("new"):
-            if e["status"] in ("build", "rootfs"):
+        if is_red(e) and e.get("new") and not r.get("manual"):
+            if r.get("superseded"):
+                e["unchecked"] = True           # klärt die neue Runde
+            elif e["status"] in ("build", "rootfs"):
                 self.confirmed(r, target)       # Bauen ist kein Zufall
             else:
                 e["checking"] = True
                 only = sorted({base_name(n) for n in e["new"]}) if e["status"] == "tests" else []
                 self.job(r, target, "confirm", uclibc=r["uclibc"]["sha"], test=r["test"]["sha"],
                          only=only)
-        self.save(r)
 
     def confirm_result(self, r, target, spec, result):
-        e = r["targets"][target]
-        if result["status"] == "tests" and spec["only"]:
+        e, status = r["targets"][target], result["status"]
+        if status in ("infra", "build", "rootfs", "absent"):
+            self.unchecked(e)               # sagt nichts, die nächste Runde klärt es
+            self.save(r)
+            return
+        if e["status"] == "suite" and status != "suite":
+            # Diesmal lief die Suite durch: ab jetzt gilt dieses Ergebnis
+            new = entry_of(result)
+            new.update({k: e[k] for k in ("log", "devel_pack") if k in e}, flaky=["suite"])
+            r["targets"][target] = new
+            self.judge(r, target)
+            self.save(r)
+            return
+        e.pop("checking", None)
+        if e["status"] == "tests" and status in ("pass", "tests"):
             bad = {base_name(n) for n, t in result["tests"].items() if t[0] == "FAIL"}
             flaky = [n for n in e["new"] if base_name(n) not in bad]
-        elif result["status"] in ("pass", "tests"):
-            # Die Suite lief beim zweiten Mal durch, oder die Tests waren grün
-            flaky = list(e["new"])
-        else:
-            flaky = []
-        if flaky:
-            e["flaky"] = flaky
-            if e["status"] == "tests":
+            # Allein grün, aber beim letzten Mal war es genauso: dann ist es
+            # kein Zufall, sondern der Test scheitert nur im vollen Lauf.
+            again = set(self.last(r, target).get("flaky", []))
+            e["full_only"] = [n for n in flaky if n in again]
+            if not e["full_only"]:
+                del e["full_only"]
+            flaky = [n for n in flaky if n not in again]
+            if flaky:
+                e["flaky"] = e.get("flaky", []) + flaky
                 e["fails"] = [n for n in e["fails"] if n not in flaky]
-            if e["status"] == "suite" or not e["fails"]:
-                e["status"] = "pass"
-            for k in ("new", "red_since", "fixed"):
-                e.pop(k, None)
-            self.compare(r, target)
-        e.pop("checking", None)
+                e["counts"] = [e["counts"][0] + len(flaky), e["counts"][1] - len(flaky), e["counts"][2]]
+                e["reason"] = f"{e['counts'][1]} Tests fehlgeschlagen"
+                if not e["fails"]:
+                    e["status"] = "pass"
+                    del e["reason"]
+                for k in ("new", "red_since", "fixed"):
+                    e.pop(k, None)
+                self.compare(r, target)
         if is_red(e) and e.get("new"):
             self.confirmed(r, target)
         self.save(r)
 
     # ------------------------------------------------------------ Commit-Suche
 
-    def covered(self, r, target):
-        new = r["targets"][target].get("new", [])
-        return next((h for h in r["hunts"] if set(h["names"]) & set(new)
-                     and h["status"] == r["targets"][target]["status"]), None)
+    def missing(self, r, target):
+        """Neues Rot dieses Targets, nach dem noch keine Suche läuft. Sucht
+        schon ein anderes Target danach, genügt das."""
+        e = r["targets"][target]
+        have = {base_name(n) for h in r["hunts"] if h["status"] == e["status"] for n in h["names"]}
+        return [n for n in e.get("new", []) if base_name(n) not in have
+                and n not in e.get("full_only", [])]
 
     def confirmed(self, r, target):
         e = r["targets"][target]
         e.pop("checking", None)
-        h = self.covered(r, target)
-        if h:
-            if target not in h["targets"]:
+        names = self.missing(r, target)
+        for h in r["hunts"]:
+            if h["status"] == e["status"] and set(h["names"]) & set(e["new"]) and target not in h["targets"]:
                 h["targets"].append(target)
-        else:
-            good = next((g["good"] for g in e["red_since"] if set(g["names"]) & set(e["new"])), None)
-            if good and not r.get("manual"):
-                r["hunts"].append({
-                    "names": e["new"], "status": e["status"], "target": target, "targets": [target],
-                    "good": [good["uclibc"], good["test"]],
-                    "bad": [r["uclibc"]["sha"], r["test"]["sha"]],
-                    "state": "waiting", "steps": []})
+        good = next((g["good"] for g in e["red_since"] if set(g["names"]) & set(names)), None)
+        if names and good:
+            r["hunts"].append({
+                "names": names, "status": e["status"], "target": target, "targets": [target],
+                "good": [good["uclibc"], good["test"]],
+                "bad": [r["uclibc"]["sha"], r["test"]["sha"]], "state": "waiting", "steps": []})
         self.save(r)
 
     def commits(self, repo, a, b):
-        """Commits von a (ohne) bis b, älteste zuerst, ohne reine CI-Änderungen."""
-        def ancestor(x, y):
-            return subprocess.run(["git", "-C", str(self.cfg.base / repo), "merge-base",
-                                   "--is-ancestor", x, y]).returncode == 0
-        base = a
-        if not ancestor(a, b):
-            # Historie umgeschrieben: den Commit mit demselben Inhalt suchen
-            base = self.git(repo, "merge-base", a, b)
-            tree = self.git(repo, "rev-parse", a + "^{tree}")
-            for line in self.git(repo, "log", "--first-parent", "--format=%H %T", f"{base}..{b}").splitlines():
-                if line.split()[1] == tree:
-                    base = line.split()[0]
-                    break
-        chain = self.git(repo, "rev-list", "--reverse", "--first-parent", f"{base}..{b}", "--", ".",
+        """Siehe hunt.plan. Ohne reine CI-Änderungen."""
+        if a is None:
+            parents = self.git(repo, "rev-list", "--parents", "-n", "1", b).split()[1:]
+            if len(parents) < 2:
+                return None
+            base, end = self.git(repo, "merge-base", *parents[:2]), parents[1]
+        else:
+            base, end = a, b
+            p = subprocess.run(["git", "-C", str(self.cfg.base / repo), "merge-base",
+                                "--is-ancestor", a, b], stderr=subprocess.DEVNULL)
+            if p.returncode:
+                # Historie umgeschrieben: den Commit mit demselben Inhalt suchen
+                base = self.git(repo, "merge-base", a, b)
+                tree = self.git(repo, "rev-parse", a + "^{tree}")
+                for line in self.git(repo, "log", "--first-parent", "--reverse", "--format=%H %T",
+                                     f"{base}..{b}").splitlines():
+                    if line.split()[1] == tree:
+                        base = line.split()[0]
+                        break
+        chain = self.git(repo, "rev-list", "--reverse", "--first-parent", f"{base}..{end}", "--", ".",
                          ":(exclude).github", ":(exclude)README*").split()
         return base, chain
 
@@ -580,101 +683,130 @@ class Scheduler:
                     self.save(r)
 
     def advance(self, r, i, h):
-        seen = {(s["uclibc"], s["test"], s["nr"]): s["got"] for s in h["steps"]}
-        try:
-            what = hunt.plan(tuple(h["good"]), tuple(h["bad"]), seen, self.commits)
-        except OSError as e:
-            what = "done", {"kind": "unknown", "text": str(e)}
-        if what[0] == "need" and len(h["steps"]) >= self.cfg.max_steps:
-            what = "done", {"kind": "unknown", "text": f"nach {len(h['steps'])} Messungen aufgegeben"}
-        if what[0] == "done":
-            res = h["result"] = what[1]
-            h["state"] = "done"
-            h.pop("left", None)
+        """Jeder rote Test wird für sich beurteilt, aber alle teilen sich die
+        Messungen: ein Lauf sagt über jeden etwas."""
+        need, found, cache = None, {}, {}
+
+        def commits(*args):
+            if args not in cache:
+                cache[args] = self.commits(*args)
+            return cache[args]
+        for name in sorted({base_name(n) for n in h["names"]}):
+            seen = {(s["uclibc"], s["test"], s["nr"]): "skip" if s["got"] == "skip" else
+                    "bad" if name in s["bad"] else "good" for s in h["steps"]}
+            try:
+                what = hunt.plan(tuple(h["good"]), tuple(h["bad"]), seen, commits)
+            except OSError as e:
+                what = "done", {"kind": "unknown", "text": str(e)}
+            if what[0] == "need" and len(h["steps"]) >= self.cfg.max_steps:
+                what = "done", {"kind": "unknown", "text": f"nach {len(h['steps'])} Messungen aufgegeben"}
+            if what[0] == "done":
+                found[name] = what[1]
+            elif not need:
+                need = what
+        if need:
+            (u, t, nr), left = need[1:]
+            h["asked"] = True
+            if left:
+                h["left"] = left
+            spec = {"uclibc": u, "test": t, "nr": nr, "hunt": i}
+            if h["status"] == "tests":
+                spec["only"] = sorted({base_name(n) for n in h["names"]} - set(found))
+            elif h["status"] in ("build", "rootfs"):
+                spec["until"] = h["status"]
+            self.job(r, h["target"], "hunt", **spec)
+            return
+        h["state"] = "done"
+        h.pop("left", None)
+        groups = {}
+        for name, res in found.items():
+            names = [n for n in h["names"] if base_name(n) == name]
+            before = res.pop("before", None)
             if res.get("sha"):
                 res["subject"] = self.commit(res["repo"], res["sha"])["subject"]
-            print(f"Suche {h['names'][0]} auf {h['target']}: {res}", flush=True)
-            return
-        (u, t, nr), left = what[1:]
-        h["asked"] = True
-        if left:
-            h["left"] = left
-        spec = {"uclibc": u, "test": t, "nr": nr, "hunt": i}
-        if h["status"] == "tests":
-            spec["only"] = sorted({base_name(n) for n in h["names"]})
-        elif h["status"] in ("build", "rootfs"):
-            spec["until"] = h["status"]
-        self.job(r, h["target"], "hunt", **spec)
+                # Den Test gab es vorher nicht: der Commit hat ihn eingeführt
+                key = "uclibc" if res["repo"] == "uclibc-ng" else "test"
+                if any(s[key] == before and name in s.get("absent", []) for s in h["steps"]):
+                    res["new_test"] = True
+            groups.setdefault(json.dumps(res, sort_keys=True), dict(res, names=[]))["names"] += names
+        h["results"] = list(groups.values())
+        print(f"Suche auf {h['target']}: {h['results']}", flush=True)
 
     def hunt_result(self, r, spec, result):
         h, status = r["hunts"][spec["hunt"]], result["status"]
-        want = h["status"]
+        want, got, bad, absent = h["status"], "ok", [], []
         if want == "tests":
-            fails = {base_name(n) for n, t in result.get("tests", {}).items() if t[0] == "FAIL"}
-            if fails & {base_name(n) for n in h["names"]}:
-                got = "bad"
+            # Wo es den Test noch nicht gab, gilt er als grün: gesucht ist dann
+            # der Commit, der ihn eingeführt hat.
+            if status in ("pass", "tests"):
+                bad = sorted({base_name(n) for n, t in result["tests"].items() if t[0] == "FAIL"})
+                absent = sorted(set(spec["only"]) - {base_name(n) for n in result["tests"]})
+            elif status == "absent":
+                absent = spec["only"]
             else:
-                # Den Test gab es noch nicht: dann ist der Commit gesucht, der
-                # ihn eingeführt hat, davor gilt als grün.
-                got = "good" if status in ("pass", "tests", "absent") else "skip"
+                got = "skip"
         elif status == want:
-            got = "bad"
-        elif status in ("pass", "tests", "absent") or (want, status) == ("build", "rootfs"):
-            got = "good"
-        else:
+            bad = [want]
+        elif status not in ("pass", "tests", "absent") and (want, status) != ("build", "rootfs"):
             got = "skip"
         h.pop("asked", None)
-        h["steps"].append({"uclibc": spec["uclibc"], "test": spec["test"], "nr": spec["nr"], "got": got})
+        step = {"uclibc": spec["uclibc"], "test": spec["test"], "nr": spec["nr"], "got": got, "bad": bad}
+        if absent:
+            step["absent"] = absent
+        h["steps"].append(step)
         self.save(r)
 
     # ------------------------------------------------------------ Befehle
 
     def commands(self):
+        """Jeder Befehl verschwindet in derselben Transaktion, in der er wirkt."""
         for c in self.db.execute("SELECT * FROM commands ORDER BY id").fetchall():
             cmd = json.loads(c["cmd"])
             print("Befehl:", cmd, flush=True)
             try:
-                self.command(cmd)
+                act = self.command(cmd)
             except (OSError, KeyError, ValueError, subprocess.TimeoutExpired) as e:
                 print("Befehl fehlgeschlagen:", e, flush=True)
+                act = lambda: None
             with self.db:
+                act()
                 self.db.execute("DELETE FROM commands WHERE id = ?", (c["id"],))
 
     def command(self, cmd):
+        """Bereitet vor, was schiefgehen kann, und liefert den Rest als Funktion."""
         what = cmd["what"]
         if what == "run":
             shas = []
             for repo, ref in zip(REPOS, (cmd["uclibc"], cmd["test"])):
                 if not re.fullmatch("[0-9a-f]{40}", ref):
-                    ref = self.git(repo, "ls-remote", "origin", f"refs/heads/{ref}").split()[0]
+                    ref = self.head(repo, ref)
                 self.fetch(repo, ref)
                 shas.append(ref)
             trees = self.fetch_trees()
-            with self.db:
-                self.new_round(*shas, trees=trees, targets=cmd["targets"] or list(self.targets))
-        elif what == "abort":
-            self.abort(self.rounds[cmd["round"]])
-        elif what in ("pause", "resume"):
-            with self.db:
-                self.set_meta("paused", what == "pause")
+            return lambda: self.new_round(*shas, trees=trees, targets=cmd["targets"] or list(self.targets))
+        if what == "abort":
+            r = self.rounds[cmd["round"]]
+            return lambda: self.abort(r)
+        if what in ("pause", "resume"):
+            return lambda: self.set_meta("paused", what == "pause")
+        raise ValueError(f"unbekannter Befehl {what}")
 
     def abort(self, r):
         for j in self.jobs("running", round=r["id"]):
-            if self.alive(j):
-                os.kill(j["pid"], signal.SIGTERM)       # räumt seinen Prozessbaum selbst ab
-        with self.db:
-            self.db.execute("DELETE FROM jobs WHERE round = ? AND state = 'queued'", (r["id"],))
-            for h in r["hunts"]:
-                if h["state"] != "done":
-                    h.pop("asked", None)
-                    h.update(state="done", result={"kind": "unknown", "text": "abgebrochen"})
-            for e in r["targets"].values():
-                e.pop("checking", None)
-            if r["state"] == "running":
-                self.close(r, "aborted")
-            self.db.execute("UPDATE jobs SET kind = 'dropped' WHERE round = ? AND state = 'running'",
-                            (r["id"],))
-            self.save(r)
+            self.kill(j)
+        self.db.execute("DELETE FROM jobs WHERE round = ? AND state = 'queued'", (r["id"],))
+        self.db.execute("UPDATE jobs SET kind = 'dropped' WHERE round = ? AND state = 'running'",
+                        (r["id"],))
+        for h in r.get("hunts", []):
+            if h["state"] != "done":
+                h.pop("asked", None)
+                h.update(state="done", results=[{"kind": "unknown", "text": "abgebrochen",
+                                                 "names": h["names"]}])
+        for e in r["targets"].values():
+            self.unchecked(e)
+        if r["state"] == "running":
+            self.close(r, "aborted")
+        self.save(r)
 
     # ------------------------------------------------------------ Dienst
 
@@ -693,6 +825,8 @@ class Scheduler:
                 self.db.execute("UPDATE jobs SET out = NULL WHERE id = ?", (j["id"],))
 
     def publish(self, now=False):
+        if not now and not self.web.due():
+            return
         for j in self.jobs("running", kind="round"):
             r = self.rounds[j["round"]]
             e = r["targets"].get(j["target"])
@@ -709,7 +843,7 @@ class Scheduler:
         waiting = self.db.execute("SELECT COUNT(*) FROM jobs WHERE state = 'queued'").fetchone()[0]
         self.web.publish(list(reversed(self.rounds.values())), {"service": {
             "ci": self.version, "paused": bool(self.meta("paused")), "error": self.error or self.update_error,
-            "waiting": waiting}}, now)
+            "waiting": waiting}})
 
     def tick(self):
         self.commands()

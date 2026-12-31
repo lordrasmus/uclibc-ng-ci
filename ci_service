@@ -8,7 +8,8 @@
                                             REF ist ein Branch oder eine volle SHA
   ci_service abort <runde>                  Runde samt Commit-Suche abbrechen
   ci_service pause | resume                 nichts Neues starten / weitermachen
-  ci_service check                          lässt sich diese Fassung starten?
+  ci_service check [ci.db]                  lässt sich diese Fassung starten, auch mit
+                                            einer Kopie dieser Datenbank?
 """
 import argparse
 import json
@@ -26,7 +27,6 @@ sys.path.insert(0, str(ROOT))
 
 from ci_state import Web
 from scheduler import Config, Scheduler
-
 
 class Updater:
     """Neue Fassungen dieses Repos: jede liegt in versions/<sha>, "current"
@@ -58,13 +58,13 @@ class Updater:
                 self.git("--work-tree", str(part), "checkout", "-q", "-f", sha, "--", ".")
                 part.rename(new)
             env = {k: v for k, v in os.environ.items() if k != "UPLOAD_KEY"}
-            for cmd in ([str(new / "ci_service"), "check"],
+            self.bad = sha          # bis alles geklappt hat, auch bei Zeitüberschreitung
+            scheduler.update_error = f"CI-Fassung {sha[:9]} abgelehnt, siehe journalctl -u uclibc-ci"
+            for cmd in ([str(new / "ci_service"), "check", str(scheduler.state / "ci.db")],
                         [sys.executable, "-B", "-m", "unittest", "discover", "-s", "tests"]):
-                p = subprocess.run(cmd, cwd=new, env=env, timeout=300, text=True,
+                p = subprocess.run(cmd, cwd=new, env=env, timeout=120, text=True,
                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
                 if p.returncode:
-                    self.bad = sha
-                    scheduler.update_error = f"CI-Fassung {sha[:9]} abgelehnt: {p.stdout.strip()[-200:]}"
                     print(p.stdout, flush=True)
                     return False
         except (OSError, subprocess.SubprocessError, IndexError) as e:
@@ -74,27 +74,22 @@ class Updater:
         link.unlink(missing_ok=True)
         link.symlink_to(new)
         link.rename(self.base / "current")
-        # Alte Fassungen weg, außer es läuft noch ein Target daraus
-        used = {self.version_of(j["pid"]) for j in scheduler.jobs("running")}
+        # Alte Fassungen weg, außer eine Runde oder Suche arbeitet noch damit
+        used = {r.get("ci") for r in scheduler.rounds.values() if r["state"] == "running"
+                or any(h["state"] != "done" for h in r.get("hunts", []))}
+        used |= {scheduler.rounds[j["round"]].get("ci") for j in scheduler.jobs("running")}
         for d in self.versions.iterdir():
             if d.name not in used | {sha, ROOT.name}:
                 shutil.rmtree(d, ignore_errors=True)
         print("neue Fassung", sha, flush=True)
         return True
 
-    def version_of(self, pid):
-        try:
-            args = Path(f"/proc/{pid}/cmdline").read_text().split("\0")
-        except OSError:
-            return None
-        return next((Path(a).parent.name for a in args if a.endswith("/run_target")), None)
-
 
 def serve(cfg):
     key = os.environ.pop("UPLOAD_KEY", None)
     if not key:
         print("UPLOAD_KEY fehlt, die Webseite bekommt nichts", flush=True)
-    s = Scheduler(cfg, Web(cfg.base / "state", key), version=ROOT.name[:12])
+    s = Scheduler(cfg, Web(cfg.base / "state", key), version=ROOT.name)
     up = Updater(cfg.base)
     stop = []
     signal.signal(signal.SIGTERM, lambda *_: stop.append(1))
@@ -103,7 +98,7 @@ def serve(cfg):
     while not stop and not up.update(s):
         s.tick()
         time.sleep(1)
-
+    s.web.close()
 
 def status(base):
     d = json.loads((base / "state/status.json").read_text())
@@ -116,16 +111,16 @@ def status(base):
             n[e["status"]] = n.get(e["status"], 0) + 1
         print(r["id"], r["state"], "Stufe", r.get("stage", "-"), r["uclibc"]["sha"][:9], r["test"]["sha"][:9], n)
         for h in r.get("hunts", []):
-            print("   ", h["state"], h["names"][:4], h["target"], h.get("result", f"noch {h.get('left', '?')}"))
-
+            print("   ", h["state"], h["names"][:4], h["target"], h.get("results", f"noch {h.get('left', '?')}"))
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--base", type=Path, default=Config.base)
     sub = ap.add_subparsers(dest="what", required=True)
-    for name in ("serve", "status", "pause", "resume", "check"):
+    for name in ("serve", "status", "pause", "resume"):
         sub.add_parser(name)
+    sub.add_parser("check").add_argument("db", nargs="?")
     p = sub.add_parser("run")
     p.add_argument("--uclibc", default="master")
     p.add_argument("--test", default="master")
@@ -140,7 +135,18 @@ def main():
     if args.what == "check":
         import tempfile
         with tempfile.TemporaryDirectory() as d:
+            if args.db:
+                (Path(d) / "state").mkdir()
+                src, dst = sqlite3.connect(f"file:{args.db}?mode=ro", uri=True), \
+                    sqlite3.connect(Path(d) / "state/ci.db")
+                src.backup(dst)
+                src.close()
+                dst.close()
             s = Scheduler(Config(base=Path(d)), Web(Path(d)))
+            s.publish(True)
+            for state in ("queued", "running"):
+                for j in s.jobs(state):
+                    s.order(j)
             print(len(s.targets), "Targets, Stufe 1:", len(s.stage1))
         return
     cmd = {k: v for k, v in vars(args).items() if k != "base"}
@@ -156,7 +162,6 @@ def main():
     with db:
         db.execute("INSERT INTO commands (cmd) VALUES (?)", (json.dumps(cmd),))
     print("übergeben, siehe: ci_service status")
-
 
 if __name__ == "__main__":
     sys.exit(main())

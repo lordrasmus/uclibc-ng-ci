@@ -164,19 +164,28 @@ function sinceText(g) {
     ...(diffs.length ? ["Änderungen: ", ...diffs.flatMap((x, i) => i ? [", ", x] : [x])] : ["davor mit denselben Commits grün, also vermutlich ein Wackler"])];
 }
 // Ergebnis oder Stand der Suche nach dem Commit
-function huntText(h) {
-  const r = h.result;
-  if (!r) return el("div", {class:"muted"}, h.state === "waiting" ? "Suche nach dem Commit wartet"
+function huntText(h, name) {
+  if (!h.results) return el("div", {class:"muted"}, h.state === "waiting" ? "Suche nach dem Commit wartet"
     : `sucht den Commit: ${h.steps.length} Messungen${h.left ? `, noch ${h.left} in Frage` : ""}`);
-  if (r.kind !== "commit") return el("div", {class:"muted"}, "Commit nicht gefunden: " + r.text);
-  return el("div", {}, r.sure ? "durch " : "vermutlich durch ", el("a", {class:"mono", href:`https://github.com/lordrasmus/${r.repo}/commit/${r.sha}`},
-    r.sha.slice(0, 9)), " " + r.subject, r.sure ? null : el("span", {class:"muted"}, ` (${r.text})`));
+  const r = h.results.find(r => r.names.includes(name));
+  if (r.kind !== "commit") return el("div", {class:"muted"}, (r.kind === "flaky" ? "vermutlich ein Wackler: " : "Commit nicht gefunden: ") + r.text);
+  return el("div", {}, r.new_test ? "neuer Test aus " : "durch ", el("a", {class:"mono", href:`https://github.com/lordrasmus/${r.repo}/commit/${r.sha}`},
+    r.sha.slice(0, 9)), " " + r.subject, r.text ? el("span", {class:"muted"}, ` (${r.text})`) : null);
 }
 // Die Suche zu einem roten Test steht in der Runde, in der er rot wurde
 function huntFor(e, name) {
   const g = (e.red_since || []).find(g => g.names.includes(name));
   const r = g && rounds().find(r => r.id === g.round);
   return r && (r.hunts || []).find(h => h.names.includes(name));
+}
+// Ein Satz je Ursache, auch wenn viele Tests dieselbe haben
+function huntLines(pairs) {
+  const seen = new Set(), out = [];
+  for (const [e, name] of pairs) {
+    const h = huntFor(e, name), key = h && (h.results ? h.results.find(r => r.names.includes(name)) : h);
+    if (key && !seen.has(key)) { seen.add(key); out.push(huntText(h, name)); }
+  }
+  return out;
 }
 function info(name, round, e) {
   const list = (title, items) => items && items.length
@@ -189,13 +198,15 @@ function info(name, round, e) {
       (e.counts ? ` (${e.counts[0]} pass, ${e.counts[1]} fail, ${e.counts[2]} skip${e.total > e.counts[0] + e.counts[1] + e.counts[2] ? `, ${e.total - e.counts[0] - e.counts[1] - e.counts[2]} ohne Ergebnis` : ""})` : "") +
       (e.seconds ? `, ${min(e.seconds)}` : "") + (open.running ? ": " + step(e) : "")),
     e.reason ? el("div", {class:"muted"}, e.reason) : null,
+    e.unchecked ? el("div", {class:"muted"}, "Das neue Rot wurde nicht wiederholt, die nächste Runde klärt es.") : null,
     e.checking ? el("div", {class:"muted"}, "Das neue Rot wird gerade wiederholt.") : null,
     list("Wackler, beim zweiten Mal grün", e.flaky),
+    list("Nur im vollen Lauf rot, allein grün", e.full_only),
     e.devel_pack ? el("div", {class:"red"}, "Devel-Package: " + e.devel_pack) : null,
     commit("uclibc-ng", round.uclibc), commit("uclibc-ng-test", round.test),
     ...(e.red_since || []).map(g => el("div", {}, el("span", {class:"mono"}, g.names.slice(0, 40).join(", ") +
       (g.names.length > 40 ? ` und ${g.names.length - 40} weitere` : "")), " ", ...sinceText(g))),
-    ...[...new Set((e.red_since || []).flatMap(g => g.names.map(n => huntFor(e, n))))].filter(Boolean).map(huntText),
+    ...huntLines((e.red_since || []).flatMap(g => g.names.map(n => [e, n]))),
     e.red_since ? null : list("Alle Fehler", e.fails)].filter(Boolean));
   $("log").hidden = !open.log;
   $("raw").hidden = !open.log;
@@ -281,7 +292,7 @@ function drawRed() {
       ...g.slice(0, 8).map(x => el("div", {class:"muted"}, el("button", {class:"link", onclick:() => detail(x.t, x.r, x.e)}, x.t),
         x.fresh && news(g) < g.length ? " (neu)" : "", x.r === data.rounds[0] ? "" : `, Stand ${when(x.r.started)}`)),
       g.length > 8 ? el("div", {class:"muted"}, `und ${g.length - 8} weitere`) : null,
-      ...[...new Set(g.map(x => huntFor(x.e, x.e.status === "tests" ? n : x.e.status)))].filter(Boolean).map(huntText))),
+      ...huntLines(g.map(x => [x.e, x.e.status === "tests" ? n : x.e.status])))),
     ...(list.length > 40 ? [el("li", {class:"muted"}, `und ${list.length - 40} weitere Tests`)] : []),
     ...(list.length ? [] : [el("li", {class:"muted"}, "nichts")]));
 }

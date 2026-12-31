@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Statt run_target: das Ergebnis steht als rules.json in den Commits.
 {"<target>": {"status": ..., "fails": [...], "sleep": s}, ...}, "*" gilt für alle.
-Mit "once" sind die Fehler nur beim ersten Lauf (ohne --only) da."""
-import argparse, json, subprocess, sys, time
+Mit "once" sind die Fehler nur beim ersten Lauf (ohne --only) da, mit
+"suite_once" bricht der erste Versuch des Targets ab. "tests": die vorhandenen Tests."""
+import argparse, fcntl, json, os, subprocess, sys, time
 from pathlib import Path
 ap = argparse.ArgumentParser()
 ap.add_argument("target")
@@ -11,6 +12,9 @@ for o in ("uclibc", "test", "uclibc-repo", "test-repo", "cache", "trees", "out",
     ap.add_argument("--" + o)
 a = ap.parse_args()
 out = Path(a.out)
+lock = open(out / ".lock", "a")
+fcntl.flock(lock, fcntl.LOCK_EX)
+lock.truncate(0); lock.write(str(os.getpid())); lock.flush()
 rule = {"status": "pass", "fails": []}
 for repo, sha in ((a.uclibc_repo, a.uclibc), (a.test_repo, a.test)):
     r = json.loads(subprocess.check_output(["git", "-C", repo, "show", sha + ":rules.json"]))
@@ -23,11 +27,19 @@ time.sleep(rule.get("sleep", 0))
 if rule.get("die"):
     sys.exit(1)
 only = a.only.split(",") if a.only else None
+have = rule.get("tests", ["a", "b", "c"])
 fails = [] if rule.get("once") and only else [f for f in rule["fails"] if not only or f in only]
 status = rule["status"]
+mark = out.parent / ("gesehen-" + a.target + a.uclibc)
+if rule.get("suite_once") and not mark.exists():
+    mark.touch()
+    status = "suite"
+if only and not set(only) & set(have):
+    status = "absent"
 res = {"target": a.target, "status": status, "reason": None, "total_seconds": 1}
 if status == "pass":
-    names = only or ["a", "b", "c"]
+    names = [n for n in have if not only or n in only]
+    fails = [f for f in fails if f in have]
     res["tests"] = {n: ["FAIL" if n in fails else "PASS", ""] for n in sorted(set(names) | set(fails))}
     res["counts"] = {"PASS": len(res["tests"]) - len(fails), "FAIL": len(fails), "SKIP": 0}
     res["status"] = "tests" if fails else "pass"

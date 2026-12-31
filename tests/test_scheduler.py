@@ -12,7 +12,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 from ci_state import Web
-from scheduler import Config, Scheduler
+from scheduler import Config, Scheduler, holder
 
 TARGETS = {t: {"arch": t.split("-")[0], "qemu_cmd": "qemu -smp 2"} for t in
            ("arm-1", "arm-2", "mips-1", "mips-2", "sh-1", "xtensa-1", "riscv32-1")}
@@ -44,7 +44,7 @@ class SchedulerTest(unittest.TestCase):
         self.addCleanup(lambda: [p.kill() or p.wait() for p in self.s.children.values()])
 
     def service(self, **kw):
-        cfg = Config(**{"base": self.base, "poll": 0, "start_gap": 0, "attempt_delay": 0,
+        cfg = Config(**{"base": self.base, "poll": 0, "start_gap": 0, "attempt_delay": 0, "start_grace": 1,
                         "max_load": 1e9, "run_target": [sys.executable, str(HERE / "fake_run_target")], **kw})
         s = Scheduler(cfg, Web(self.base / "state"), TARGETS, ["arm-1", "mips-1"])
         self.addCleanup(s.db.close)
@@ -61,6 +61,10 @@ class SchedulerTest(unittest.TestCase):
         git(d, "add", "-A")
         git(d, "commit", "-q", "-m", subject)
         return git(d, "rev-parse", "HEAD")
+
+    def order(self, **cmd):
+        with self.s.db:
+            self.s.db.execute("INSERT INTO commands (cmd) VALUES (?)", (json.dumps(cmd),))
 
     def until(self, cond, s=None, limit=40):
         end = time.time() + limit
@@ -101,8 +105,8 @@ class SchedulerTest(unittest.TestCase):
         r = self.settle(2)
         self.assertEqual((r["state"], r["stage"], len(r["hunts"])), ("done", 2, 1))
         h = r["hunts"][0]
-        self.assertEqual((h["result"]["sha"], h["result"]["subject"], h["result"]["sure"], sorted(h["targets"])),
-                         (bad, "kaputt", True, sorted(TARGETS)))
+        self.assertEqual(([(x["sha"], x["subject"], x["names"]) for x in h["results"]], sorted(h["targets"])),
+                         ([(bad, "kaputt", ["b"])], sorted(TARGETS)))
         # Nächster Push, genauso rot: nicht mehr neu, keine neue Suche
         self.push("uclibc-ng", "weiter", {"*": {"fails": ["b"]}})
         r = self.settle(3)
@@ -133,12 +137,17 @@ class SchedulerTest(unittest.TestCase):
         self.assertEqual((r["state"], r["stage"], r["hunts"]), ("done", 2, []))
         e = r["targets"]["arm-1"]
         self.assertEqual((e["status"], e["flaky"], e["fails"]), ("pass", ["b"], []))
+        # Beim nächsten Mal wieder: dann ist es kein Zufall mehr
+        self.push("uclibc-ng", "weiter", {"arm-1": {"fails": ["b"], "once": True}})
+        r = self.settle(3)
+        e = r["targets"]["arm-1"]
+        self.assertEqual((e["status"], e["full_only"], r["hunts"]), ("tests", ["b"], []))
 
     def test_bau_kaputt_und_repariert(self):
         self.settle(1)
         bad = self.push("uclibc-ng", "baut nicht", {"mips-1": {"status": "build"}})
         r = self.settle(2)
-        self.assertEqual(r["hunts"][0]["result"]["sha"], bad)
+        self.assertEqual(r["hunts"][0]["results"][0]["sha"], bad)
         self.push("uclibc-ng", "baut wieder", {})
         self.assertTrue(self.settle(3)["targets"]["mips-1"]["fixed"])
 
@@ -162,25 +171,25 @@ class SchedulerTest(unittest.TestCase):
 
     def test_neustart_und_infrastruktur(self):
         self.push("uclibc-ng", "langsam", {"arm-1": {"sleep": 1}, "mips-1": {"die": True}})
-        self.until(lambda: any(j["target"] == "arm-1" and j["pid"] for j in self.s.jobs("running")))
-        pid = next(j["pid"] for j in self.s.jobs("running") if j["target"] == "arm-1")
+        self.until(lambda: any(j["target"] == "arm-1" and holder(j["out"]) for j in self.s.jobs("running")))
         first, self.s = self.s, self.service()
         self.s.children_of_first = first.children       # damit niemand sie einsammelt
         r = self.settle(1)
         arm = [j for j in self.s.jobs("done") if j["target"] == "arm-1"]
-        self.assertEqual([(j["pid"], j["attempt"]) for j in arm], [(pid, 0)])
+        self.assertEqual([j["attempt"] for j in arm], [0])
         self.assertEqual((r["targets"]["arm-1"]["status"], r["targets"]["mips-1"]["status"]), ("pass", "infra"))
         self.assertEqual([j["attempt"] for j in self.s.jobs("done") if j["target"] == "mips-1"], [2])
         self.assertEqual(r["state"], "done")
 
     def test_von_hand_und_abbruch(self):
         self.settle(1)
-        self.s.command({"what": "run", "uclibc": "master", "test": "master", "targets": ["sh-1"]})
+        self.order(what="run", uclibc="vertippt", test="master", targets=["sh-1"])
+        self.order(what="run", uclibc="master", test="master", targets=["sh-1"])
         r = self.settle(2)
         self.assertEqual((list(r["targets"]), r["manual"], r["state"]), (["sh-1"], True, "done"))
         self.push("uclibc-ng", "langsam", {"*": {"sleep": 30}})
         self.until(lambda: len(self.s.jobs("running")) == 2 and len(self.s.rounds) == 3)
-        self.s.command({"what": "abort", "round": list(self.s.rounds)[-1]})
+        self.order(what="abort", round=list(self.s.rounds)[-1])
         self.until(lambda: not self.s.jobs("running"))
         self.assertEqual(self.settle(3)["state"], "aborted")
         for _ in range(5):
@@ -194,8 +203,78 @@ class SchedulerTest(unittest.TestCase):
         git(d, "commit", "-q", "--amend", "-m", "eins, neu formuliert")
         bad = self.push("uclibc-ng", "kaputt", {"arm-1": {"fails": ["b"]}})
         self.push("uclibc-ng", "danach", {"arm-1": {"fails": ["b"]}})
-        self.assertEqual(self.settle(2)["hunts"][0]["result"]["sha"], bad)
+        self.assertEqual(self.settle(2)["hunts"][0]["results"][0]["sha"], bad)
 
+
+    def test_zwei_fehler_zwei_commits(self):
+        self.settle(1)
+        x = self.push("uclibc-ng", "macht a kaputt", {"*": {"fails": ["a"]}})
+        self.push("uclibc-ng", "harmlos", {"*": {"fails": ["a"]}})
+        y = self.push("uclibc-ng", "macht b kaputt", {"*": {"fails": ["a", "b"]}})
+        r = self.settle(2)
+        self.assertEqual(len(r["hunts"]), 1)
+        self.assertEqual({(z["sha"], *z["names"]) for z in r["hunts"][0]["results"]}, {(x, "a"), (y, "b")})
+
+    def test_neuer_test(self):
+        self.push("uclibc-ng", "Fehler, den noch kein Test sieht", {"*": {"tests": ["a"], "fails": ["b"]}})
+        self.settle(1)
+        self.push("uclibc-ng-test", "harmlos", {})
+        t = self.push("uclibc-ng-test", "neuer Test b", {"*": {"tests": ["a", "b"]}})
+        res = self.settle(2)["hunts"][0]["results"][0]
+        self.assertEqual((res["repo"], res["sha"], res.get("new_test")), ("uclibc-ng-test", t, True))
+
+    def test_merge(self):
+        self.settle(1)
+        d = self.base / "src/uclibc-ng"
+        git(d, "checkout", "-q", "-b", "upstream")
+        self.push("uclibc-ng", "upstream gut", {}, "u")
+        bad = self.push("uclibc-ng", "upstream kaputt", {"arm-1": {"fails": ["b"]}}, "u")
+        self.push("uclibc-ng", "upstream danach", {"arm-1": {"fails": ["b"]}}, "u")
+        git(d, "checkout", "-q", "master")
+        git(d, "merge", "-q", "--no-ff", "-m", "Merge upstream", "upstream")
+        self.assertEqual(self.settle(2)["hunts"][0]["results"][0]["sha"], bad)
+
+    def test_suite_bricht_ab_und_zeigt_dann_echte_fehler(self):
+        self.settle(1)
+        self.push("uclibc-ng", "beides", {"arm-1": {"suite_once": True, "fails": ["b"]}})
+        r = self.settle(2)
+        e = r["targets"]["arm-1"]
+        self.assertEqual((e["status"], e["fails"], e["flaky"]), ("tests", ["b"], ["suite"]))
+        self.assertEqual(r["hunts"][0]["names"], ["b"])
+        self.push("uclibc-ng", "nur Abbruch", {"arm-1": {"suite_once": True}})
+        e = self.settle(3)["targets"]["arm-1"]
+        self.assertEqual((e["status"], e["flaky"]), ("pass", ["suite"]))
+
+    def test_viele_pushes_lassen_eine_volle_runde_durch(self):
+        self.s.set_meta("last_full", 0)
+        self.s.cfg.max_cpus = 4
+        n = 0
+        while not any(r["state"] == "done" for r in self.s.rounds.values()):
+            n += 1
+            self.assertLess(n, 40)
+            self.push("uclibc-ng", f"Push {n}", {"*": {"sleep": 0.02}})
+            self.until(lambda: len(self.s.rounds) == n)
+        self.assertEqual(list(self.s.rounds.values())[0]["state"], "done")
+
+    def test_abgeloeste_runde_wiederholt_nicht_und_verfaelscht_nichts(self):
+        self.settle(1)
+        self.push("uclibc-ng", "kaputt und langsam", {"*": {"sleep": 0.5, "fails": ["b"]}})
+        self.until(lambda: len(self.s.rounds) == 2 and len(self.s.jobs("running")) == 2)
+        bad = git(self.base / "src/uclibc-ng", "rev-parse", "HEAD")
+        self.push("uclibc-ng", "danach", {"*": {"fails": ["b"]}})
+        r = self.settle(3)
+        old = list(self.s.rounds.values())[1]
+        self.until(lambda: old["state"] != "running")
+        self.assertEqual((old["state"], old["hunts"]), ("superseded", []))
+        self.assertTrue(all(e["unchecked"] for e in old["targets"].values()))
+        self.assertEqual(r["targets"]["arm-1"]["new"], ["b"])
+        self.assertEqual(r["hunts"][0]["results"][0]["sha"], bad)
+
+    def test_haenger(self):
+        self.s.cfg.max_runtime, self.s.cfg.attempts = 0.5, 1
+        self.push("uclibc-ng", "hängt", {"arm-1": {"sleep": 60}})
+        e = self.settle(1)["targets"]["arm-1"]
+        self.assertEqual((e["status"], e["reason"]), ("infra", "hing und wurde abgebrochen"))
 
 if __name__ == "__main__":
     unittest.main()
