@@ -658,7 +658,7 @@ nds32-le-npt-gcc-4.9.3-kernel-3.4.112-shared-elf:
   qemu_cmd: qemu-system-nds32 -M ag101p -nographic -kernel kernel.img -initrd rootfs.img.xz -append console=ttyS0
 
 nios2-no-gcc-13-kernel-6.1.53-static-elf:
-  toolchain: toolchain-nios2-gcc-13.2.0-no-static
+  toolchain: toolchain-nios2-gcc-13.5.0-no-static
   gcc_prefix: nios2-openadk-linux-uclibc-
   kernel_vers: 6.1.53
   kernel_dir: v6.x
