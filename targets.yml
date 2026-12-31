@@ -880,6 +880,16 @@ sh2-be-no-gcc-10-kernel-4.19.56-static-nommu-flat:
   qemu_kernel: kernel-sh2-j2.img
   qemu_cmd: qemu-system-sh4eb -M j2 -m 256M -kernel kernel.img -initrd rootfs.img.xz -nographic
 
+sh2-be-no-gcc-10-kernel-4.19.56-shared-nommu-fdpic:
+  toolchain: toolchain-sh2eb-gcc-10.5.0-no-shared-nommu-fdpic
+  gcc_prefix: sh2eb-openadk-linux-uclibc-
+  kernel_vers: 4.19.56
+  kernel_dir: v4.x
+  kernel_arch: sh
+  config_file: config.sh2eb_fdpic
+  qemu_kernel: kernel-sh2-j2.img
+  qemu_cmd: qemu-system-sh4eb -M j2 -m 256M -kernel kernel.img -initrd rootfs.img.xz -nographic
+
 sh4-le-no-gcc-13-kernel-4.19.56-shared-elf:
   toolchain: toolchain-sh4-gcc-13.4.0-no-shared
   gcc_prefix: sh4-openadk-linux-uclibc-
