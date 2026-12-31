@@ -8,9 +8,9 @@ CI für uClibc-ng. Getestet wird immer ein festes Paar aus uClibc-ng und
 - `ci_service serve` ist der Dienst auf dem Runner-Container (`deploy/uclibc-ci.service`). Er
   fragt beide Repos ab und fährt je Push eine Runde: Stufe 1 (`stages.yml`, dazu angefasste
   Architekturen und gerade rote Targets), danach Stufe 2 mit allen übrigen. Neues Rot wird
-  wiederholt; bleibt es rot, sucht der Dienst den Commit (`hunt.py`) und Stufe 2 wartet.
+  wiederholt; bleibt es rot, sucht der Dienst den Commit (`hunt.py`).
   Neue Fassungen dieses Repos holt er sich selbst, wenn deren Tests laufen.
-- Bedienung auf dem Container: `ci_service status|run|stage2|abort|pause|resume`
+- Bedienung auf dem Container: `ci_service status|run|abort|pause|resume`
 - Übersicht: <https://uclibc-ng.tangotanzen.de/ci/>, dieselben Daten für Skripte als
   `status.json` daneben (Aufbau in `ci_state.py`). Die Seite selbst ist `web/index.html`.
 - Tests der CI: `python3 -m unittest discover -s tests`

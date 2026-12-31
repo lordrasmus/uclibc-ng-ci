@@ -58,7 +58,6 @@ class Config:
     attempt_delay = 120
     full_deadline = 6 * 3600    # so lange darf keine volle Runde fertig werden,
                                 # dann lässt sich eine nicht mehr ablösen
-    blocked_for = 3 * 3600      # danach läuft Stufe 2 trotz neuem Rot
     keep_work = 14 * 86400
     run_target = [sys.executable, str(ROOT / "run_target")]
 
@@ -145,7 +144,7 @@ class Scheduler:
         return next((r for r in reversed(self.rounds.values()) if not r.get("manual")), None)
 
     def active(self):
-        return [r for r in self.rounds.values() if r["state"] in ("running", "blocked")]
+        return [r for r in self.rounds.values() if r["state"] == "running"]
 
     def job(self, r, target, kind, **spec):
         self.db.execute("INSERT INTO jobs (round, target, kind, state, spec) VALUES (?,?,?,?,?)",
@@ -312,7 +311,7 @@ class Scheduler:
             if r.get("manual") or r.get("protected"):
                 overdue = overdue and not r.get("protected")
                 continue
-            if overdue and r["state"] == "running" and r["stage"] == 2:
+            if overdue and r["stage"] == 2:
                 r["protected"], overdue = True, False
                 self.save(r)
                 continue
@@ -325,8 +324,7 @@ class Scheduler:
             self.save(r)
 
     def start_stage2(self, r):
-        r["stage"], r["state"] = 2, "running"
-        r.pop("blocked_until", None)
+        r["stage"] = 2
         for t in self.targets:
             if t not in r["targets"]:
                 r["targets"][t] = {"status": "queued"}
@@ -337,24 +335,20 @@ class Scheduler:
     def stages(self):
         for r in self.active():
             es = r["targets"].values()
-            if any(e["status"] in ("queued", "running") or e.get("checking") for e in es):
+            if any(e["status"] in ("queued", "running") for e in es):
+                continue
+            more = r["stage"] == 1 and not r.get("manual") and not r.get("superseded")
+            if not more and any(e.get("checking") for e in es):
                 continue
             with self.db:
-                if r.get("superseded"):
+                if more:        # auch wenn Stufe 1 rot ist
+                    self.start_stage2(r)
+                elif r.get("superseded"):
                     self.close(r, "superseded")
-                elif r["stage"] == 2 or r.get("manual"):
+                else:
                     self.close(r, "done")
                     if not r.get("manual"):
                         self.set_meta("last_full", time.time())
-                elif r["state"] == "blocked":
-                    if time.time() < r["blocked_until"]:
-                        continue
-                    self.start_stage2(r)
-                elif any(is_red(e) and e.get("new") for e in es):
-                    r["state"] = "blocked"
-                    r["blocked_until"] = int(time.time() + self.cfg.blocked_for)
-                else:
-                    self.start_stage2(r)
                 self.save(r)
 
     # ------------------------------------------------------------ Aufträge
@@ -658,11 +652,6 @@ class Scheduler:
             trees = self.fetch_trees()
             with self.db:
                 self.new_round(*shas, trees=trees, targets=cmd["targets"] or list(self.targets))
-        elif what == "stage2":
-            r = self.rounds[cmd["round"]]
-            if r["state"] == "blocked":
-                with self.db:
-                    self.start_stage2(r)
         elif what == "abort":
             self.abort(self.rounds[cmd["round"]])
         elif what in ("pause", "resume"):
@@ -681,7 +670,7 @@ class Scheduler:
                     h.update(state="done", result={"kind": "unknown", "text": "abgebrochen"})
             for e in r["targets"].values():
                 e.pop("checking", None)
-            if r["state"] in ("running", "blocked"):
+            if r["state"] == "running":
                 self.close(r, "aborted")
             self.db.execute("UPDATE jobs SET kind = 'dropped' WHERE round = ? AND state = 'running'",
                             (r["id"],))

@@ -8,7 +8,6 @@ status.json:
   rounds    neueste zuerst: id (Startzeit in UTC), started, finished,
             uclibc/test je {sha, subject}, targets {name: Eintrag}, hunts,
             state: running    Stufe 1 oder 2 läuft
-                   blocked    Stufe 1 ist neu rot, Stufe 2 wartet bis blocked_until
                    done       fertig
                    superseded von einer neueren Runde abgelöst
                    aborted    von Hand abgebrochen

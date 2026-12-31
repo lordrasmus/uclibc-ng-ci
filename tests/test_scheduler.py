@@ -92,32 +92,30 @@ class SchedulerTest(unittest.TestCase):
         r = self.push("uclibc-ng", "sh", {}, "ldso/ldso/sh/x.c") and self.settle(2)
         self.assertEqual(r["stage1"], ["arm-1", "mips-1", "sh-1"])
 
-    def test_neues_rot_haelt_stufe_2_auf_und_findet_den_commit(self):
+    def test_neues_rot_findet_den_commit(self):
         self.settle(1)
         self.push("uclibc-ng", "harmlos", {})
         self.push("uclibc-ng-test", "auch harmlos", {})
         bad = self.push("uclibc-ng", "kaputt", {"*": {"fails": ["b"]}})
         self.push("uclibc-ng", "danach", {"*": {"fails": ["b"]}})
         r = self.settle(2)
-        self.assertEqual((r["state"], r["stage"], len(r["hunts"])), ("blocked", 1, 1))
+        self.assertEqual((r["state"], r["stage"], len(r["hunts"])), ("done", 2, 1))
         h = r["hunts"][0]
         self.assertEqual((h["result"]["sha"], h["result"]["subject"], h["result"]["sure"], sorted(h["targets"])),
-                         (bad, "kaputt", True, ["arm-1", "mips-1"]))
-        # Nächster Push, genauso rot: nicht mehr neu, Stufe 2 läuft
+                         (bad, "kaputt", True, sorted(TARGETS)))
+        # Nächster Push, genauso rot: nicht mehr neu, keine neue Suche
         self.push("uclibc-ng", "weiter", {"*": {"fails": ["b"]}})
         r = self.settle(3)
         self.assertEqual((r["state"], r["stage"]), ("done", 2))
-        self.assertEqual(list(self.s.rounds.values())[1]["state"], "superseded")
         self.assertEqual(r["targets"]["arm-1"]["new"], [])
-        self.assertEqual(r["targets"]["sh-1"]["new"], ["b"])        # dort das erste Mal gemessen
-        self.assertEqual(r["hunts"][0]["result"]["sha"], bad)
+        self.assertEqual(r["hunts"], [])
 
     def test_rotes_kommt_mit_in_stufe_1(self):
         self.settle(1)
         self.push("uclibc-ng", "kaputt", {"xtensa-1": {"fails": ["b"]}})
         r = self.settle(2)
         self.assertEqual((r["state"], r["stage"], r["stage1"]), ("done", 2, ["arm-1", "mips-1"]))
-        # noch nicht behoben: in Stufe 1 dabei, hält Stufe 2 aber nicht auf
+        # noch nicht behoben: in Stufe 1 dabei
         self.push("uclibc-ng", "Versuch", {"xtensa-1": {"fails": ["b"]}})
         r = self.settle(3)
         self.assertEqual((r["state"], r["stage1"]), ("done", ["arm-1", "mips-1", "xtensa-1"]))

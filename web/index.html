@@ -224,10 +224,9 @@ function draw() {
     ["running", "▶ läuft", "--run"], ["queued", "wartet", "--line"]].filter(([k]) => n(k) || k === "pass" || k === "red");
   const sum = [0, 1, 2].map(i => all.reduce((a, [, e]) => a + (e.at && e.counts ? e.counts[i] : 0), 0).toLocaleString("de-DE"));
   $("round").replaceChildren(...[
-    el("h2", {}, ({running:"Laufende Runde", blocked:"Runde angehalten", done:"Letzte Runde", superseded:"Letzte Runde (abgelöst)",
+    el("h2", {}, ({running:"Laufende Runde", done:"Letzte Runde", superseded:"Letzte Runde (abgelöst)",
       aborted:"Letzte Runde (abgebrochen)"})[r.state] + (r.stage && !r.manual ? `, Stufe ${r.stage} von 2` : "") +
       `, ${when(r.started)}, ${min((r.finished || now) - r.started)}`),
-    r.state === "blocked" ? el("div", {class:"red"}, `Stufe 1 ist neu rot. Stufe 2 startet mit dem nächsten Push oder um ${when(r.blocked_until).slice(-5)}.`) : null,
     commit("uclibc-ng", r.uclibc), commit("uclibc-ng-test", r.test),
     el("div", {class:"tiles"}, ...tiles.map(([k, t]) => el("div", {class:"tile"}, el("b", {}, String(n(k))), t))),
     el("div", {class:"muted", style:"margin-bottom:8px"}, `Tests bisher: ${sum[0]} pass, ${sum[1]} fail, ${sum[2]} skip`),

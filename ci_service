@@ -6,7 +6,6 @@
   ci_service run [--uclibc REF] [--test REF] [target ...]
                                             Runde von Hand, ohne Targets alle;
                                             REF ist ein Branch oder eine volle SHA
-  ci_service stage2 <runde>                 Stufe 2 trotz neuem Rot starten
   ci_service abort <runde>                  Runde samt Commit-Suche abbrechen
   ci_service pause | resume                 nichts Neues starten / weitermachen
   ci_service check                          lässt sich diese Fassung starten?
@@ -131,8 +130,7 @@ def main():
     p.add_argument("--uclibc", default="master")
     p.add_argument("--test", default="master")
     p.add_argument("targets", nargs="*")
-    for name in ("stage2", "abort"):
-        sub.add_parser(name).add_argument("round")
+    sub.add_parser("abort").add_argument("round")
     args = ap.parse_args()
     cfg = Config(base=args.base)
     if args.what == "serve":
@@ -152,7 +150,7 @@ def main():
         if unknown:
             ap.error(f"unbekannte Targets: {sorted(unknown)}")
     db = sqlite3.connect(f"file:{args.base}/state/ci.db?mode=rw", uri=True, timeout=30)
-    if args.what in ("stage2", "abort") and not db.execute(
+    if args.what == "abort" and not db.execute(
             "SELECT 1 FROM rounds WHERE id = ?", (args.round,)).fetchone():
         ap.error("diese Runde gibt es nicht")
     with db:
