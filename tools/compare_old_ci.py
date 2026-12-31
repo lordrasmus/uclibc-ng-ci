@@ -17,6 +17,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 REPO = "lordrasmus/uclibc-ng"
+sys.path.insert(0, str(ROOT))
 loader = importlib.machinery.SourceFileLoader("run_target", str(ROOT / "run_target"))
 sys.dont_write_bytecode = True
 rt = importlib.util.module_from_spec(importlib.util.spec_from_loader("run_target", loader))
