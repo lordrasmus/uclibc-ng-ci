@@ -28,6 +28,7 @@ jobs:
           python3 tools/upload.py upload-check.txt ci upload-check.log
           curl -sSf "https://uclibc-ng.tangotanzen.de/ci/upload-check.log?$RANDOM" | cmp - upload-check.txt
           python3 tools/upload.py web/append.php ci append.php
+          python3 tools/upload.py web/hook.php ci hook.php
           python3 tools/upload.py web/.htaccess ci .htaccess
           # Was hier hochgeladen wurde, muss auch anhängen können.
           python3 - <<'E'
