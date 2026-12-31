@@ -161,7 +161,9 @@ function sinceText(g) {
   if (!g.good) return ["mindestens seit ", u("uclibc-ng", g.uclibc), ` (${at}, kein früheres grünes Ergebnis)`];
   const diffs = [diff("uclibc-ng", "uclibc"), diff("uclibc-ng-test", "test")].filter(Boolean);
   return ["seit ", u("uclibc-ng", g.uclibc), ` (${at}), `,
-    ...(diffs.length ? ["Änderungen: ", ...diffs.flatMap((x, i) => i ? [", ", x] : [x])] : ["davor mit denselben Commits grün, also vermutlich ein Wackler"])];
+    ...(diffs.length ? ["Änderungen: ", ...diffs.flatMap((x, i) => i ? [", ", x] : [x])] : [((rounds().find(r => r.id === g.round) || {}).partial
+      ? "davor mit denselben Commits grün, also durch die Änderung an Config, Toolchain oder Kernel-Image oder ein Wackler"
+      : "davor mit denselben Commits grün, also vermutlich ein Wackler")])];
 }
 // Ergebnis oder Stand der Suche nach dem Commit
 function huntText(h, name) {
@@ -222,6 +224,9 @@ function detail(name, round, e) {
   pull();
 }
 
+const INPUT = {config:"Config", toolchain:"Toolchain", kernel:"Kernel-Image"};
+const partialText = r => [...new Set(Object.values(r.partial).flat())].map(k => INPUT[k]).join(", ");
+
 function draw() {
   const r = data.rounds[0], now = Date.now() / 1000, age = now - data.updated;
   const stale = age > 180 && (data.service || r && r.state === "running");
@@ -236,9 +241,10 @@ function draw() {
   const sum = [0, 1, 2].map(i => all.reduce((a, [, e]) => a + (e.at && e.counts ? e.counts[i] : 0), 0).toLocaleString("de-DE"));
   $("round").replaceChildren(...[
     el("h2", {}, ({running:"Laufende Runde", done:"Letzte Runde", superseded:"Letzte Runde (abgelöst)",
-      aborted:"Letzte Runde (abgebrochen)"})[r.state] + (r.stage && !r.manual ? `, Stufe ${r.stage} von 2` : "") +
+      aborted:"Letzte Runde (abgebrochen)"})[r.state] + (r.stage && !r.manual && !r.partial ? `, Stufe ${r.stage} von 2` : "") +
       `, ${when(r.started)}, ${min((r.finished || now) - r.started)}`),
     commit("uclibc-ng", r.uclibc), commit("uclibc-ng-test", r.test),
+    r.partial ? el("div", {class:"muted"}, `Nur Targets mit Änderungen an: ${partialText(r)}`) : null,
     el("div", {class:"tiles"}, ...tiles.map(([k, t]) => el("div", {class:"tile"}, el("b", {}, String(n(k))), t))),
     el("div", {class:"muted", style:"margin-bottom:8px"}, `Tests bisher: ${sum[0]} pass, ${sum[1]} fail, ${sum[2]} skip`),
     el("div", {class:"bar", "aria-hidden":"true"}, ...tiles.filter(([k]) => n(k)).map(([k, , c]) =>
@@ -341,7 +347,7 @@ function drawGrid(rounds) {
   $("grid").replaceChildren(
     el("thead", {}, el("tr", {}, el("th", {}, `${names.length} Targets`),
       ...["gesamt", "pass", "fail", "skip", "Dauer"].map(h => el("th", {class:"num", title:"letztes Ergebnis des Targets"}, h)), ...rounds.map(r =>
-      el("th", {title:`${r.uclibc.subject}\nTestsuite: ${r.test.subject}`}, el("div", {class:"mono"}, r.uclibc.sha.slice(0, 7)),
+      el("th", {title:`${r.uclibc.subject}\nTestsuite: ${r.test.subject}${r.partial ? "\nNur geändert: " + partialText(r) : ""}`}, el("div", {class:"mono"}, r.uclibc.sha.slice(0, 7)),
         el("div", {class:"mono muted"}, r.test.sha.slice(0, 7)), ...when(r.started).split(", ").map(x => el("div", {class:"muted when"}, x)))))),
     el("tbody", {}, ...names.map(t => el("tr", {}, el("th", {scope:"row", title:t}, t), ...numbers(t, rounds), ...rounds.map(r => {
       const e = r.targets[t];

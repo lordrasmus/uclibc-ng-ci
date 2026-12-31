@@ -11,7 +11,8 @@ status.json:
                    done       fertig
                    superseded von einer neueren Runde abgelöst
                    aborted    von Hand abgebrochen
-            stage 1|2, stage1: die Targets der Stufe 1, manual: von Hand gestartet
+            stage 1|2, stage1: die Targets der Stufe 1, manual: von Hand gestartet,
+            partial: nur Targets, deren Config, Toolchain oder Kernel-Image neu ist, {Target: [was]}
   Eintrag   status: queued|running|pass|tests|suite|build|rootfs|infra
             phase/since (nur running), counts [pass, fail, skip], fails, reason,
             seconds, at (fertig um), log (Dateiname neben status.json, wächst

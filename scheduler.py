@@ -8,6 +8,7 @@ laufenden Targets sind eigene Prozesse und überleben das.
 """
 import contextlib
 import fcntl
+import hashlib
 import json
 import os
 import re
@@ -54,6 +55,7 @@ class Config:
     max_load = 90
     start_gap = 5               # s zwischen zwei Starts, die Last folgt nur träge
     poll = 30
+    poll_inputs = 300           # s zwischen zwei Blicken auf Config, Toolchain, Kernel-Image
     max_hunts = 4               # gleichzeitige Commit-Suchen
     max_red = 12                # so viele rote Targets kommen mit in Stufe 1
     max_steps = 40              # Messungen je Suche
@@ -136,6 +138,8 @@ class Scheduler:
         self.toggle = False
         self.lists = {}                 # Targets je CI-Fassung
         self.candidate = None           # Köpfe beim letzten Nachsehen
+        self.last_inputs, self.candidate_inputs = 0, None
+        self.round_inputs = {}          # Runde: Fingerabdrücke, siehe pack_keys
         self.last_poll = self.last_start = self.last_clean = 0
         self.error = self.update_error = self.disk_error = None
         self.import_old()
@@ -237,6 +241,8 @@ class Scheduler:
             same, self.candidate = heads == self.candidate, heads
             if same and heads != self.meta("seen"):
                 self.changed(heads)
+            elif same:
+                self.check_inputs(heads)
             self.error = None
         except (OSError, subprocess.TimeoutExpired, ValueError) as e:
             # Netz oder GitHub weg: beim nächsten Mal wieder versuchen
@@ -261,6 +267,50 @@ class Scheduler:
         with self.db:
             self.new_round(*heads, trees=trees, paths=paths or [])
             self.set_meta("seen", heads)
+
+    def inputs(self, trees):
+        """Je Target, wovon sein Ergebnis außer den beiden Repos abhängt. Was es
+        noch nicht gibt (Config schon da, Toolchain noch nicht), fehlt."""
+        trees, out = json.loads(Path(trees).read_text()), {}
+        tc, img = (trees[r][1] for r in IMAGES)
+
+        def digest(*x):
+            return hashlib.sha1(json.dumps(x, sort_keys=True).encode()).hexdigest()[:10]
+        for t, c in self.targets.items():
+            f = ROOT / "configs" / c.get("config_file", "-")
+            chain, kernel = c.get("toolchain"), c.get("qemu_kernel")
+            if chain and chain + ".tar.xz" not in tc or kernel and kernel not in img:
+                continue
+            out[t] = {"config": digest(c, f.read_text() if f.is_file() else ""),
+                      "toolchain": digest(tc.get(f"{chain}.tar.xz")),
+                      # Kernelquellen liegen nur ausnahmsweise bei den Toolchains
+                      "kernel": digest(img.get(kernel), tc.get(f"linux-{c.get('kernel_vers')}.tar.xz"))}
+        return out
+
+    def check_inputs(self, heads):
+        """Hat sich eine Config, Toolchain oder ein Kernel-Image geändert, eine
+        Runde nur mit den betroffenen Targets. Läuft schon eine Runde, danach."""
+        if time.time() - self.last_inputs < self.cfg.poll_inputs:
+            return
+        self.last_inputs = time.time()
+        if any(not r.get("manual") for r in self.active()):
+            self.candidate_inputs = None
+            return
+        trees = self.fetch_trees()
+        now, old = self.inputs(trees), self.meta("inputs")
+        if old is None:                 # erster Start mit dieser Prüfung
+            last = self.newest()
+            old = self.inputs(last["trees"] if last and Path(last["trees"]).exists() else trees)
+            with self.db:
+                self.set_meta("inputs", old)
+        why = {t: [k for k in v if v[k] != old.get(t, {}).get(k)] for t, v in now.items()}
+        why = {t: ks for t, ks in why.items() if ks}
+        # Zweimal dasselbe abwarten: Image und qemu_cmd liegen in zwei Repos und
+        # kommen kurz nacheinander.
+        same, self.candidate_inputs = self.candidate_inputs == (why, now), (why, now)
+        if why and same:
+            with self.db:
+                self.new_round(*heads, trees=trees, why=why)
 
     def fetch(self, repo, sha):
         # Unter refs/ci/ festhalten: nach einem Force-Push hängt der Commit an
@@ -337,13 +387,14 @@ class Scheduler:
                     last.setdefault(t, e)
         return sorted((t for t, e in last.items() if is_red(e)), key=self.seconds)[:self.cfg.max_red]
 
-    def new_round(self, uclibc, test, trees, paths=(), targets=None):
+    def new_round(self, uclibc, test, trees, paths=(), targets=None, why=None):
+        """targets: von Hand, nur diese. why: nur diese, {Target: [was sich änderte]}."""
         now = time.time()
         rid = time.strftime("%Y%m%d-%H%M%S", time.gmtime(now))
         while rid <= next(reversed(self.rounds), ""):   # auch wenn die Uhr zurücksprang
             now += 1
             rid = time.strftime("%Y%m%d-%H%M%S", time.gmtime(now))
-        first = targets or self.first_stage(paths)
+        first = targets or sorted(why or ()) or self.first_stage(paths)
         last = next(reversed(self.rounds.values()), {})
         r = {"id": rid, "state": "running", "started": int(now), "stage": 1,
              "stage1": first, "ci": self.version, "trees": trees,
@@ -353,13 +404,20 @@ class Scheduler:
         if targets:
             r["manual"] = True
         else:
-            self.supersede()
+            now = self.inputs(trees)
+            self.set_meta("inputs:" + rid, now)
+            if why:
+                r["partial"] = why
+                self.set_meta("inputs", {**self.meta("inputs", {}), **{t: now[t] for t in why}})
+            else:
+                self.set_meta("inputs", now)
+                self.supersede()
         self.rounds[rid] = r
         for t in first:
             self.job(r, t, "round", uclibc=uclibc, test=test)
         self.save(r)
-        print(f"Runde {rid}: uClibc-ng {uclibc[:12]}, Test {test[:12]}, Stufe 1 mit "
-              f"{len(first)} Targets", flush=True)
+        print(f"Runde {rid}: uClibc-ng {uclibc[:12]}, Test {test[:12]}, "
+              f"{'geändert: ' + str(why) if why else f'Stufe 1 mit {len(first)} Targets'}", flush=True)
         return r
 
     def supersede(self):
@@ -368,9 +426,10 @@ class Scheduler:
         alte zu Ende laufen, sonst käme bei vielen Pushes nie eine durch."""
         overdue = time.time() - self.meta("last_full", 0) > self.cfg.full_deadline
         old = [r for r in self.active() if not r.get("manual") and not r.get("superseded")]
-        if overdue and old and not any(r.get("protected") for r in old):
-            old[0]["protected"] = True
-            self.save(old[0])
+        full = [r for r in old if not r.get("partial")]
+        if overdue and full and not any(r.get("protected") for r in full):
+            full[0]["protected"] = True
+            self.save(full[0])
         for r in old:
             if r.get("protected"):
                 continue
@@ -406,7 +465,7 @@ class Scheduler:
             es = r["targets"].values()
             if any(e["status"] in ("queued", "running") for e in es):
                 continue
-            more = r["stage"] == 1 and not r.get("manual") and not r.get("superseded")
+            more = r["stage"] == 1 and not (r.get("manual") or r.get("partial") or r.get("superseded"))
             if not more and any(e.get("checking") for e in es):
                 continue
             with self.db:
@@ -416,7 +475,7 @@ class Scheduler:
                     self.close(r, "superseded")
                 else:
                     self.close(r, "done")
-                    if not r.get("manual"):
+                    if not r.get("manual") and not r.get("partial"):
                         self.set_meta("last_full", time.time())
                 self.save(r)
 
@@ -863,6 +922,16 @@ class Scheduler:
             if rid not in need and r["state"] != "running" and rid not in self.web.changed \
                     and all(h["state"] == "done" for h in r.get("hunts", [])):
                 del self.rounds[rid]
+                with self.db:
+                    self.db.execute("DELETE FROM meta WHERE key = ?", ("inputs:" + rid,))
+
+    def pack_keys(self):
+        """Startzeit der Runde: (uClibc-SHA, Fingerabdrücke), daran erkennt
+        Packs, ob ein Devel-Package neuer ist als das auf dem Server."""
+        for rid in set(self.rounds) - set(self.round_inputs):
+            self.round_inputs[rid] = self.meta("inputs:" + rid, {})
+        return {str(r["started"]): (r["uclibc"]["sha"], self.round_inputs[i])
+                for i, r in self.rounds.items() if not r.get("manual")}
 
     def publish(self, now=False):
         if not now and not self.web.due():
@@ -893,5 +962,5 @@ class Scheduler:
         self.stages()
         self.start()
         self.clean()
-        self.packs.tick(self.rounds.values(), self.targets)
+        self.packs.tick(self.pack_keys, self.targets)
         self.publish()

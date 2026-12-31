@@ -58,7 +58,7 @@ def plan(good, bad, seen, commits):
         first = ask(*good)
         if first == "bad":
             return done("env", "auch der letzte grüne Stand ist jetzt rot, also liegt es nicht am "
-                               "Code: Toolchain, Kernel-Image, CI oder ein Wackler")
+                               "Code: Config, Toolchain, Kernel-Image, CI oder ein Wackler")
         if first == "skip":
             return done("unknown", "der letzte grüne Stand lässt sich nicht mehr messen")
         (gu, gt), (bu, bt) = good, bad

@@ -15,9 +15,8 @@ class PacksTest(unittest.TestCase):
         self.base = Path(tmp.name)
         (self.base / "devel_packs").mkdir()
         (self.base / "state").mkdir()
-        self.rounds = [{"started": 1, "uclibc": {"sha": "a"}}, {"started": 2, "uclibc": {"sha": "a"}},
-                       {"started": 3, "uclibc": {"sha": "b"}},
-                       {"started": 4, "uclibc": {"sha": "c"}, "manual": True}]
+        x, y = {"t1": {"toolchain": "x"}}, {"t1": {"toolchain": "y"}}
+        self.rounds = {"1": ("a", {}), "2": ("a", {}), "3": ("b", x), "5": ("b", y), "6": ("b", y)}
 
     def pack(self, target, seq):
         f = self.base / "devel_packs" / f"devel_pack_{target}.tar"
@@ -33,7 +32,7 @@ class PacksTest(unittest.TestCase):
         end = time.time() + 20
         while time.time() < end:
             p.last = -100
-            p.tick(self.rounds, want)
+            p.tick(lambda: self.rounds, want)
             if not p.proc:
                 break
             time.sleep(0.01)
@@ -50,6 +49,10 @@ class PacksTest(unittest.TestCase):
         self.pack("t1", 3)
         self.pack("t2", 4)          # von Hand gestartet
         self.assertEqual(self.run_all()[0], ["t1k"])
+        self.pack("t1", 5)          # neue Toolchain
+        self.assertEqual(self.run_all()[0], ["t1k"])
+        self.pack("t1", 6)
+        self.assertEqual(self.run_all()[0], [])
 
     def test_fehler_wird_nachgeholt(self):
         self.pack("t1", 1)
@@ -68,7 +71,7 @@ class PacksTest(unittest.TestCase):
     def test_ohne_schluessel(self):
         self.pack("t1", 1)
         p = packs.Packs(self.base)
-        p.tick(self.rounds, ["t1"])
+        p.tick(lambda: self.rounds, ["t1"])
         self.assertIsNone(p.proc)
 
 

@@ -1,9 +1,9 @@
 """Lädt die Devel-Packages für uc_devel auf den Webserver.
 
 run_target legt sie als devel_packs/devel_pack_<target>.tar ab, die Startzeit
-der Runde daneben in .seq. Hochgeladen wird wie bisher nur für einen neuen Stand
-von uClibc-ng, nicht für jede Änderung an den Tests: in .sent steht der Stand,
-der auf dem Server liegt. Was liegen bleibt, holt der nächste Durchgang nach.
+der Runde daneben in .seq. Hochgeladen wird nur, wenn uClibc-ng, Config, Toolchain
+oder Kernel-Image neu sind, nicht für jede Änderung an den Tests: in .sent steht
+der Stand, der auf dem Server liegt. Was liegen bleibt, holt der nächste Durchgang nach.
 """
 import os
 import subprocess
@@ -29,42 +29,43 @@ class Packs:
             return "Upload fehlgeschlagen, siehe state/packs.log: " + ", ".join(sorted(self.failed))
 
     def pending(self, rounds, targets):
-        """(Paket, uClibc-SHA) des nächsten, das auf dem Server veraltet ist."""
-        shas = {str(r.get("started")): r["uclibc"]["sha"] for r in rounds if not r.get("manual")}
+        """(Paket, Stand) des nächsten, das auf dem Server veraltet ist."""
         for t in targets:
             pack = self.dir / f"devel_pack_{t}.tar"
             try:
-                sha = shas.get((self.dir / (pack.name + ".seq")).read_text())
-            except OSError:
+                sha, inputs = rounds[(self.dir / (pack.name + ".seq")).read_text()]
+            except (OSError, KeyError):
                 continue
+            state = " ".join([sha, *inputs.get(t, {}).values()])
             sent = self.dir / (pack.name + ".sent")
-            if sha and pack.exists() and not (sent.exists() and sent.read_text() == sha):
+            if pack.exists() and not (sent.exists() and sent.read_text() == state):
                 if time.monotonic() >= self.failed.get(pack.name, 0):
-                    return pack, sha
+                    return pack, state
             else:
                 self.failed.pop(pack.name, None)
 
     def tick(self, rounds, targets):
+        """rounds: Scheduler.pack_keys"""
         if not self.key:
             return
         if self.proc:
             if self.proc.poll() is None:
                 return
-            pack, sha = self.current
+            pack, state = self.current
             if self.proc.returncode:
                 # Die anderen gehen trotzdem weiter
                 self.failed[pack.name] = time.monotonic() + RETRY
                 print("Upload fehlgeschlagen:", pack.name, self.log.read_text()[-200:], flush=True)
             else:
                 self.failed.pop(pack.name, None)
-                (self.dir / (pack.name + ".sent")).write_text(sha)
-                print("hochgeladen:", pack.name, sha[:12], flush=True)
+                (self.dir / (pack.name + ".sent")).write_text(state)
+                print("hochgeladen:", pack.name, state[:12], flush=True)
             self.proc = None
         elif time.monotonic() < self.last + 5:
             return
         self.last = time.monotonic()
         # Eins nach dem anderen: jedes hat rund 200 MB und liegt dabei im Speicher
-        self.current = self.pending(rounds, targets)
+        self.current = self.pending(rounds(), targets)
         if self.current:
             with open(self.log, "wb") as log:
                 self.proc = subprocess.Popen(

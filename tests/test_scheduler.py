@@ -34,6 +34,7 @@ class SchedulerTest(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.base = Path(tmp.name)
         self.rules = {}
+        self.files = [{}, {}]
         for repo in ("uclibc-ng", "uclibc-ng-test"):
             src = self.base / "src" / repo
             src.mkdir(parents=True)
@@ -51,8 +52,14 @@ class SchedulerTest(unittest.TestCase):
                         "max_load": 1e9, "run_target": [sys.executable, str(HERE / "fake_run_target")], **kw})
         s = Scheduler(cfg, Web(self.base / "state"), TARGETS, ["arm-1", "mips-1"])
         self.addCleanup(s.db.close)
-        s.fetch_trees = lambda: "trees.json"
+        s.fetch_trees = self.trees
         return s
+
+    def trees(self):
+        f = self.base / f"trees-{len(json.dumps(self.files))}-{hash(json.dumps(self.files))}.json"
+        f.write_text(json.dumps({"toolchains": ["h", self.files[0]],
+                                 "uclibc-ng-qemu-imgs": ["h", self.files[1]]}))
+        return str(f)
 
     def push(self, repo, subject, rules, path="datei"):
         d = self.base / "src" / repo
@@ -340,6 +347,51 @@ class SchedulerTest(unittest.TestCase):
         with mock.patch("scheduler.MAX_ROUNDS", 2):
             self.s.clean()
         self.assertEqual((old.exists(), new.exists(), len(self.s.rounds)), (False, True, 2))
+
+    def test_teilrunde(self):
+        targets = {t: dict(c, toolchain="tc-" + c["arch"], qemu_kernel=c["arch"] + ".img")
+                   for t, c in TARGETS.items()}
+        archs = {c["arch"] for c in targets.values()}
+        self.files = [{f"tc-{a}.tar.xz": "1" for a in archs}, {f"{a}.img": "1" for a in archs}]
+        self.s.targets = targets
+        self.s.cfg.poll_inputs = 0
+        self.settle(1)
+        full = self.s.meta("last_full")
+        tick = lambda n=8: [self.s.tick() for _ in range(n)]
+        tick()
+        self.assertEqual(len(self.s.rounds), 1)         # nichts geändert
+        self.files[0]["tc-arm.tar.xz"] = "2"
+        self.files[1]["sh.img"] = "2"
+        self.settle(2)
+        r = list(self.s.rounds.values())[1]
+        self.assertEqual(r["partial"], {"arm-1": ["toolchain"], "arm-2": ["toolchain"], "sh-1": ["kernel"]})
+        self.assertEqual((set(r["targets"]), r["state"], r["stage"]), (set(r["partial"]), "done", 1))
+        self.assertEqual(self.s.meta("last_full"), full)
+        # Config schon da, Toolchain noch nicht: warten
+        self.s.targets["mips-1"] = dict(targets["mips-1"], toolchain="neu")
+        tick()
+        self.assertEqual(len(self.s.rounds), 2)
+        self.files[0]["neu.tar.xz"] = "9"
+        self.settle(3)
+        self.assertEqual(list(self.s.rounds.values())[2]["partial"], {"mips-1": ["config", "toolchain"]})
+        tick()
+        self.assertEqual(len(self.s.rounds), 3)
+        keys = list(self.s.pack_keys().values())
+        self.assertNotEqual(keys[0][1]["arm-1"], keys[1][1]["arm-1"])
+        self.assertEqual(keys[0][1]["xtensa-1"], keys[1][1]["xtensa-1"])
+
+    def test_push_loest_teilrunde_ab(self):
+        self.push("uclibc-ng", "langsam", {"arm-1": {"sleep": 0.5}})
+        self.settle(1)
+        with self.s.db:
+            r = self.s.new_round(*self.s.meta("seen"), trees=self.trees(), why={"arm-1": ["config"]})
+            self.s.set_meta("last_full", 0)         # überfällig, schützt aber keine Teilrunde
+        self.until(lambda: self.s.jobs("running"))
+        self.push("uclibc-ng", "neu", {})
+        self.settle(3)
+        rs = list(self.s.rounds.values())
+        self.assertTrue(r["superseded"])
+        self.assertEqual((rs[2]["state"], set(rs[2]["targets"])), ("done", set(TARGETS)))
 
     def test_uhr_springt_zurueck(self):
         self.settle(1)
