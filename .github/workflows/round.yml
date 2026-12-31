@@ -18,6 +18,10 @@ on:
         default: ""
       parallel:
         default: "32"
+      devel_packs:
+        description: Devel-Packages bauen
+        type: boolean
+        default: true
       max_load:
         default: "75"
 
@@ -55,12 +59,14 @@ jobs:
           TARGETS: ${{ inputs.targets }}
           PARALLEL: ${{ inputs.parallel }}
           MAX_LOAD: ${{ inputs.max_load }}
+          DEVEL_PACKS: ${{ inputs.devel_packs && '/home/runner/uclibc-ci/devel_packs' || '' }}
         run: |
           exec python3 run_round --uclibc "$UCLIBC" --test "$TEST" \
             --uclibc-repo /home/runner/uclibc-ci/uclibc-ng \
             --test-repo /home/runner/uclibc-ci/uclibc-ng-test \
             --work /home/runner/uclibc-ci/work --cache /home/runner/uclibc-ci/cache \
             --parallel "$PARALLEL" --max-load "$MAX_LOAD" \
+            --devel-packs "$DEVEL_PACKS" \
             --results "$RUNNER_TEMP/results.json" --summary "$GITHUB_STEP_SUMMARY" -- $TARGETS
       - name: Ergebnisse
         if: always()
