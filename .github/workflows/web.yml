@@ -1,0 +1,31 @@
+name: web
+
+# Lädt die Übersichtsseite hoch, wenn sie sich ändert. Läuft bei GitHub, nicht
+# auf unserem Runner, damit sie nicht hinter einer Runde warten muss.
+on:
+  workflow_dispatch:
+  push:
+    branches: [master]
+    paths: [web/**, .github/workflows/web.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  upload:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Hochladen und zurücklesen
+        env:
+          UPLOAD_KEY: ${{ secrets.UPLOAD_KEY }}
+        run: |
+          [ -n "$UPLOAD_KEY" ] || { echo "::error::UPLOAD_KEY ist leer"; exit 1; }
+          pip install -q requests
+          # Der Server meldet einen falschen Schlüssel mit HTTP 200, deshalb
+          # zählt nur, was danach wirklich dort liegt.
+          date +%s > upload-check.txt
+          python3 tools/upload.py upload-check.txt ci upload-check.log
+          curl -sSf "https://uclibc-ng.tangotanzen.de/ci/upload-check.log?$RANDOM" | cmp - upload-check.txt
+          python3 tools/upload.py web/index.html ci index.html
+          curl -sSf "https://uclibc-ng.tangotanzen.de/ci/index.html?$RANDOM" | cmp - web/index.html
