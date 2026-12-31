@@ -38,13 +38,14 @@ input[type=search] { font:inherit; padding:5px 9px; border:1px solid var(--line)
    der Tabellenkopf stehen; sonst scrollt die Tabelle waagerecht. */
 .wrap { overflow-x:auto }
 @media (min-width:1440px) { .wrap { overflow:visible } }
-thead .when { font-size:11px }
+thead .when { font-size:11px } thead .mono { font-size:11.5px }
+.num { text-align:right; font-variant-numeric:tabular-nums; padding-right:10px } .some { font-weight:700 }
 table { border-collapse:separate; border-spacing:0 }
 th,td { padding:2px 4px; text-align:left; white-space:nowrap; border-bottom:1px solid var(--line) }
 thead th { position:sticky; top:0; background:var(--surface); z-index:1; font-weight:500; vertical-align:bottom }
 tbody th { position:sticky; left:0; background:var(--surface); font-weight:400 }
 thead th:first-child { left:0; z-index:2 }
-td button { font:inherit; font-variant-numeric:tabular-nums; min-width:58px; padding:2px 7px; border:1px solid transparent;
+td button { font:inherit; font-variant-numeric:tabular-nums; min-width:46px; padding:2px 6px; border:1px solid transparent;
   border-radius:4px; cursor:pointer; background:var(--soft); color:inherit; text-align:left }
 td button:hover { border-color:var(--muted) }
 button:focus-visible,input:focus-visible,a:focus-visible { outline:2px solid var(--run); outline-offset:1px }
@@ -71,7 +72,7 @@ dialog button,#more { font:inherit; padding:4px 12px }
 <a class="muted" href="status.json">status.json</a></header>
 <section id="round" aria-live="off"></section>
 <div class="cols"><section><h2 id="redhead">Aktuell rot</h2><ul id="red"></ul></section>
-<section><h2>Zuletzt fertig</h2><ul id="recent"></ul></section></div>
+<section><h2>Zuletzt fertig <span class="muted" style="font-weight:400">pass / fail / skip</span></h2><ul id="recent"></ul></section></div>
 <section><h2>Läuft gerade</h2><ul id="running"></ul></section>
 <section><h2>Alle Targets</h2>
 <div class="controls"><input type="search" id="filter" placeholder="Target filtern" aria-label="Target filtern">
@@ -113,7 +114,7 @@ const commit = (repo, c) => el("div", {}, el("a", {class:"mono", href:`https://g
   c.sha.slice(0, 9)), " " + c.subject);
 
 const step = e => e.phase === "qemu" && e.test
-  ? `${e.test}, ${e.done}${e.total ? " von " + e.total : ""}${e.fails.length ? `, ${e.fails.length} rot` : ""}` : PHASE[e.phase] || e.phase;
+  ? `${e.test}, ${e.done}${e.total ? " von " + e.total : ""} Tests${e.fails.length ? `, ${e.fails.length} rot` : ""}` : PHASE[e.phase] || e.phase;
 
 // Offenes Log. Geholt wird immer nur, was seit dem letzten Mal dazukam; Neues
 // wird unten angehängt. Mitgescrollt wird nur, wenn man ganz unten steht.
@@ -196,11 +197,13 @@ function draw() {
   const all = Object.entries(r.targets), n = k => all.filter(([, e]) => kind(e) === k).length;
   const tiles = [["pass", "✓ grün", "--good"], ["red", "✗ rot", "--bad"], ["infra", "! Infrastruktur", "--warn"],
     ["running", "▶ läuft", "--run"], ["queued", "wartet", "--line"]].filter(([k]) => n(k) || k === "pass" || k === "red");
+  const sum = [0, 1, 2].map(i => all.reduce((a, [, e]) => a + (e.at && e.counts ? e.counts[i] : 0), 0).toLocaleString("de-DE"));
   $("round").replaceChildren(
     el("h2", {}, ({running:"Laufende Runde", done:"Letzte Runde", aborted:"Letzte Runde (abgebrochen)"})[r.state] +
       `, ${when(r.started)}, ${min((r.finished || now) - r.started)}`),
     commit("uclibc-ng", r.uclibc), commit("uclibc-ng-test", r.test),
     el("div", {class:"tiles"}, ...tiles.map(([k, t]) => el("div", {class:"tile"}, el("b", {}, String(n(k))), t))),
+    el("div", {class:"muted", style:"margin-bottom:8px"}, `Tests bisher: ${sum[0]} pass, ${sum[1]} fail, ${sum[2]} skip`),
     el("div", {class:"bar", "aria-hidden":"true"}, ...tiles.filter(([k]) => n(k)).map(([k, , c]) =>
       el("i", {style:`flex:${n(k)};background:var(${c})`}))));
 
@@ -213,7 +216,7 @@ function draw() {
   const last = all.filter(([, e]) => e.at).sort((a, b) => b[1].at - a[1].at).slice(0, 8);
   $("recent").replaceChildren(...last.map(([t, e]) => el("li", {class:"row " + kind(e)},
       el("span", {style:"display:flex;gap:6px"}, el("span", {class:"ic"}, icon(e)), el("button", {class:"link", onclick:() => detail(t, r, e)}, t)),
-      el("span", {class:"muted"}, `${label(e) ? label(e) + ", " : ""}${when(e.at).slice(-5)}`))),
+      el("span", {class:"muted"}, `${e.counts ? e.counts.join(" / ") + ", " : label(e) ? label(e) + ", " : ""}${when(e.at).slice(-5)}`))),
     ...(last.length ? [] : [el("li", {class:"muted"}, "nichts")]));
   grid();
   if (open) {
@@ -279,15 +282,25 @@ function grid() {
   $("more").textContent = `Ältere Runden laden (${left})`;
   drawGrid(all);
 }
+// Zahlen des letzten Ergebnisses, wie früher im Badge
+function numbers(t, rounds) {
+  const r = rounds.find(r => r.targets[t] && (r.targets[t].status === "pass" || RED.includes(r.targets[t].status)));
+  if (!r) return ["", "", "", "", ""].map(() => el("td", {}));
+  const e = r.targets[t], c = e.counts || [];
+  const old = r === rounds[0] ? {} : {title:"Stand " + when(r.started)};
+  return [e.counts ? c[0] + c[1] + c[2] : null, c[0], c[1], c[2], e.seconds ? min(e.seconds) : ""].map((v, i) =>
+    el("td", {class:"num" + (i === 2 && v ? " some" : r === rounds[0] ? "" : " muted"), ...old}, v == null ? "–" : String(v)));
+}
 function drawGrid(rounds) {
   const want = $("filter").value.trim().toLowerCase(), odd = $("odd").checked;
   const names = [...new Set(rounds.flatMap(r => Object.keys(r.targets)))].sort().filter(t => t.toLowerCase().includes(want)
     && (!odd || rounds.some(r => r.targets[t] && kind(r.targets[t]) === "red")));
   $("grid").replaceChildren(
-    el("thead", {}, el("tr", {}, el("th", {}, `${names.length} Targets`), ...rounds.map(r =>
-      el("th", {title:`${r.uclibc.subject}\nTestsuite: ${r.test.subject}`}, el("div", {class:"mono"}, r.uclibc.sha.slice(0, 9)),
-        el("div", {class:"mono muted"}, r.test.sha.slice(0, 9)), el("div", {class:"muted when"}, when(r.started).replace(",", "")))))),
-    el("tbody", {}, ...names.map(t => el("tr", {}, el("th", {scope:"row", title:t}, t), ...rounds.map(r => {
+    el("thead", {}, el("tr", {}, el("th", {}, `${names.length} Targets`),
+      ...["gesamt", "pass", "fail", "skip", "Dauer"].map(h => el("th", {class:"num", title:"letztes Ergebnis des Targets"}, h)), ...rounds.map(r =>
+      el("th", {title:`${r.uclibc.subject}\nTestsuite: ${r.test.subject}`}, el("div", {class:"mono"}, r.uclibc.sha.slice(0, 7)),
+        el("div", {class:"mono muted"}, r.test.sha.slice(0, 7)), ...when(r.started).split(", ").map(x => el("div", {class:"muted when"}, x)))))),
+    el("tbody", {}, ...names.map(t => el("tr", {}, el("th", {scope:"row", title:t}, t), ...numbers(t, rounds), ...rounds.map(r => {
       const e = r.targets[t];
       if (!e) return el("td", {});
       return el("td", {}, el("button", {class:kind(e) + (isNew(e) ? " new" : ""), onclick:() => detail(t, r, e),
