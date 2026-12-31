@@ -146,6 +146,7 @@ class Cache:
                         part = dest.with_name(dest.name + ".part")
                         shutil.copyfile(have, part)
                         part.rename(dest)
+                    os.utime(dest)      # noch in Gebrauch, siehe Scheduler.clean
                     return dest
             part = dest.with_name(dest.name + ".part")
             # Commit statt "main" in der URL: so kann kein veralteter
@@ -170,7 +171,9 @@ class Cache:
         dest = self.root / "kernel" / name
         dest.parent.mkdir(parents=True, exist_ok=True)
         with self.lock("kernel/" + name):
-            if not dest.exists():
+            if dest.exists():
+                os.utime(dest)
+            else:
                 part = dest.with_name(dest.name + ".part")
                 download(url, part)
                 part.rename(dest)

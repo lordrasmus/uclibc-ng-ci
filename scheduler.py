@@ -63,6 +63,8 @@ class Config:
     max_runtime = 4 * 3600      # danach gilt ein Target als hängengeblieben
     start_grace = 60            # so lange darf run_target bis zu seiner Sperre brauchen
     keep_work = 14 * 86400
+    keep_cache = 30 * 86400     # so lange bleibt eine unbenutzte Fassung im Cache
+    min_free = 20 << 30         # darunter startet nichts Neues
     run_target = None           # sonst das aus der CI-Fassung der Runde
 
     def __init__(self, **kw):
@@ -130,7 +132,7 @@ class Scheduler:
         self.lists = {}                 # Targets je CI-Fassung
         self.candidate = None           # Köpfe beim letzten Nachsehen
         self.last_poll = self.last_start = self.last_clean = 0
-        self.error = self.update_error = None
+        self.error = self.update_error = self.disk_error = None
         self.import_old()
         # Die letzten 300 und alles, woran noch gearbeitet wird
         self.rounds = {r["id"]: json.loads(r["doc"]) for r in self.db.execute(
@@ -429,6 +431,11 @@ class Scheduler:
     def start(self):
         if (self.meta("paused") or time.time() - self.last_start < self.cfg.start_gap
                 or os.getloadavg()[0] > self.cfg.max_load):
+            return
+        free = shutil.disk_usage(self.cfg.base).free
+        self.disk_error = None if free >= self.cfg.min_free else \
+            f"nur noch {free >> 30} GB frei, es startet nichts Neues"
+        if self.disk_error:
             return
         running = self.jobs("running")
         building = sum(self.phase(j) != "qemu" for j in running)
@@ -832,7 +839,8 @@ class Scheduler:
     # ------------------------------------------------------------ Dienst
 
     def clean(self):
-        """Alte Arbeitsverzeichnisse löschen, nur die eigenen aus der Datenbank."""
+        """Alte Arbeitsverzeichnisse löschen, nur die eigenen aus der Datenbank,
+        und Fassungen im Cache, die lange kein Target mehr brauchte."""
         if time.time() - self.last_clean < 3600:
             return
         self.last_clean = time.time()
@@ -844,6 +852,11 @@ class Scheduler:
                 shutil.rmtree(work / f"{j['id']}-{n}-{j['target']}", ignore_errors=True)
             with self.db:
                 self.db.execute("UPDATE jobs SET out = NULL WHERE id = ?", (j["id"],))
+        for f in (self.cfg.base / "cache").glob("*/*/**/*"):
+            blob = f.relative_to(self.cfg.base / "cache").parts[1]
+            if re.fullmatch("[0-9a-f]{12}", blob) and f.is_file() \
+                    and f.stat().st_mtime < time.time() - self.cfg.keep_cache:
+                f.unlink(missing_ok=True)
 
     def publish(self, now=False):
         if not now and not self.web.due():
@@ -863,7 +876,7 @@ class Scheduler:
             observe(e, out)
         waiting = self.db.execute("SELECT COUNT(*) FROM jobs WHERE state = 'queued'").fetchone()[0]
         self.web.publish(list(reversed(self.rounds.values())), {"service": {
-            "ci": self.version, "paused": bool(self.meta("paused")), "error": self.error or self.update_error,
+            "ci": self.version, "paused": bool(self.meta("paused")), "error": self.disk_error or self.error or self.update_error,
             "waiting": waiting}})
 
     def tick(self):

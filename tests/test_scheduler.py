@@ -305,5 +305,26 @@ class SchedulerTest(unittest.TestCase):
         self.push("uclibc-ng", "neu", {})
         self.assertEqual(self.settle(2)["state"], "done")
 
+    def test_cache_aufraeumen(self):
+        c = self.base / "cache"
+        files = [c / "toolchains/0123456789ab/a.tar", c / "imgs/0123456789ab/qemu-bin/q.xz",
+                 c / "kernel/linux-1.tar.xz", c / "toolchains/ba9876543210/neu.tar"]
+        for f in files:
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_text("x")
+            if f != files[3]:
+                os.utime(f, (1, 1))
+        self.s.last_clean = 0
+        self.s.clean()
+        self.assertEqual([f.exists() for f in files], [False, False, True, True])
+
+    def test_platte_voll(self):
+        self.s.cfg.min_free = 1 << 60
+        self.push("uclibc-ng", "x", {})
+        self.until(lambda: self.s.disk_error)
+        self.assertEqual(self.s.jobs("running"), [])
+        self.s.cfg.min_free = 0
+        self.settle(1)
+
 if __name__ == "__main__":
     unittest.main()
