@@ -8,8 +8,8 @@ status.json:
             phase/since (nur running), counts [pass, fail, skip], fails, reason,
             seconds, at (fertig um), log (Dateiname neben status.json, wächst
             während des Laufs)
-            in qemu dazu test (läuft gerade), done, total (aus der letzten
-            Runde) und fails (bisher)
+            in qemu dazu test (läuft gerade), done und fails (bisher)
+            total: Zahl der Tests, die für das Target aktiv sind
             red_since: bei Rot, seit wann: Liste aus {names: Tests oder [status],
                  round, uclibc, test: erste rote Runde, good: {round, uclibc,
                  test} letzte grüne davor, oder null, wenn keine bekannt ist}
@@ -34,6 +34,7 @@ from logpump import LogPump, http_post
 RED = ("tests", "suite", "build", "rootfs")
 KEEP = 12         # Runden in status.json
 LOG_SLOTS = 50    # Runden, deren Logs auf dem Server bleiben (web/index.html: LOGS)
+RUNNER_LIST = "rootfs/usr/lib/uclibc-ng-test/test/uclibcng-testrunner.in"
 INTERVAL = 10     # s zwischen zwei Meldungen an den Server
 
 
@@ -53,11 +54,19 @@ def tail(path, size):
         return ""
 
 
+def active_tests(src):
+    """Zahl der Tests im Rootfs: eine Zeile je Test, abgeschaltete fehlen."""
+    try:
+        return len((src / RUNNER_LIST).read_bytes().splitlines())
+    except OSError:
+        return None
+
+
 def progress(log):
     """Aktueller Test, Zahl der fertigen und Namen der roten Tests bis hierher."""
     text = re.sub(r"\x1b\[[0-9;]*m", "", log)
-    done = re.findall(r"^[ .]*(PASS|FAIL|SKIP) +(\S+)", text, re.M)
-    run = re.findall(r"^[ .]*RUN +(\S+)", text, re.M)
+    done = re.findall(r"^(PASS|FAIL|SKIP) +(\S+)", text, re.M)
+    run = re.findall(r"^RUN +(\S+)", text, re.M)
     return {"test": run[-1] if run else "", "done": len(done),
             "fails": [n for s, n in done if s == "FAIL"]}
 
@@ -144,13 +153,6 @@ class State:
             if e["status"] in ("queued", "running"):
                 del r["targets"][t]
 
-    def before(self, target):
-        for r in self.old:
-            e = r["targets"].get(target)
-            if e and (e["status"] == "pass" or e["status"] in RED):
-                return e
-        return None
-
     def running(self, target, phase, out):
         self.outs[target] = out
         e = self.round["targets"][target]
@@ -171,9 +173,10 @@ class State:
             e = self.round["targets"][target]
             if e["phase"] == "qemu":
                 e.update(progress(tail(out / "src" / "log.txt", 1 << 20)))
-                before = self.before(target)
-                if before and "counts" in before:
-                    e["total"] = sum(before["counts"])
+                if "total" not in e:
+                    total = active_tests(out / "src")
+                    if total:
+                        e["total"] = total
 
     def finished(self, result, out):
         self.outs.pop(result["target"], None)
@@ -181,6 +184,8 @@ class State:
              "at": int(time.time())}
         if result["reason"]:
             e["reason"] = result["reason"]
+        if result.get("active"):
+            e["total"] = result["active"]
         if "counts" in result:
             e["counts"] = [result["counts"][k] for k in ("PASS", "FAIL", "SKIP")]
             e["fails"] = [n for n, t in result["tests"].items() if t[0] == "FAIL"]

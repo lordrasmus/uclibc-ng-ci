@@ -40,6 +40,13 @@ class ParseLog(unittest.TestCase):
     def test_leere_suite(self):
         self.assertEqual(parse(START + END)[1], "keine Testergebnisse")
 
+    def test_ausgabe_eines_tests_zaehlt_nicht(self):
+        tests, reason = parse(
+            "---- tests_start ----\nRUN a\nSKIP a\n\tSKIP setuid: the file system\n"
+            "RUN b\n[ 12.3] kernel: x PASS b\n[ 12.4] FAIL c\n---- tests_end ----\n")
+        self.assertIsNone(reason)
+        self.assertEqual({k: v[0] for k, v in tests.items()}, {"a": "SKIP", "b": "PASS"})
+
 
 if __name__ == "__main__":
     unittest.main()

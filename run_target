@@ -27,6 +27,8 @@ from pathlib import Path
 
 import yaml
 
+from ci_state import active_tests
+
 ROOT = Path(__file__).resolve().parent
 SIBLINGS = ROOT.parent
 BUSYBOX = "busybox-1.36.1.tar.bz2"
@@ -208,7 +210,8 @@ class Run:
 
 
 def parse_log(path):
-    """Wertet das Gast-Log aus, Regeln wie .github/tools/read_test_log.py."""
+    """Wertet das Gast-Log aus, Regeln wie .github/tools/read_test_log.py,
+    das aber auch eingerückte Zeilen zählt und so mitunter Tests zu viel meldet."""
     started = ended = panic = initramfs = False
     tests, order = {}, None
     text = path.read_bytes().decode(errors="replace") if path.exists() else ""
@@ -223,8 +226,12 @@ def parse_log(path):
         elif started:
             if line.startswith("RUN "):
                 order = line[4:].strip()
-            m = re.search(r"\b(PASS|FAIL|SKIP) (\S+)\s*(.*)", line)
-            if m:
+            # Eingerücktes ist die Ausgabe eines Tests und kann selbst "SKIP x"
+            # enthalten. Vor dem Ergebnis kann eine Kernelmeldung stehen, dann
+            # zählt es nur für den Test, der gerade läuft.
+            m = None if line[:1].isspace() else \
+                re.search(r"\b(PASS|FAIL|SKIP) (\S+)\s*(.*)", line)
+            if m and (m.start() == 0 or m[2] == order):
                 # Manche Tests gibt es in zwei Verzeichnissen (tst-join2, tst-tls1),
                 # das Log nennt nur den Namen: den zweiten nicht überschreiben lassen.
                 name, n = m[2], 1
@@ -331,6 +338,7 @@ def run(args, target, out, result):
         shutil.copyfile(src / "log.txt", out / "guest.log")
     tests, reason = parse_log(out / "guest.log")
     result["tests"] = tests
+    result["active"] = active_tests(src)
     result["counts"] = {s: sum(t[0] == s for t in tests.values()) for s in ("PASS", "FAIL", "SKIP")}
     if reason:
         raise Red("suite", reason)

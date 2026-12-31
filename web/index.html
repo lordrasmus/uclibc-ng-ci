@@ -60,6 +60,9 @@ dialog[open] { display:flex; flex-direction:column } dialog:has(#log:not([hidden
 html:has(dialog[open]) { overflow:hidden; scrollbar-gutter:stable } dialog::backdrop { background:rgba(0,0,0,.45) }
 pre { font:12px/1.4 ui-monospace,monospace; background:var(--page); padding:10px; border-radius:6px;
   overflow:auto; overscroll-behavior:contain; white-space:pre-wrap; overflow-wrap:anywhere; margin:12px 0 }
+.step { white-space:pre-wrap }
+.prog { height:3px; margin-top:3px; border-radius:2px } .prog:has(i) { background:var(--soft) }
+.prog i { display:block; height:100%; border-radius:2px; background:var(--run) }
 .link { font:inherit; background:none; border:0; padding:0; color:inherit; cursor:pointer; text-align:left; overflow-wrap:anywhere }
 .link:hover { text-decoration:underline }
 .badge { background:var(--bad); color:#fff; border-radius:4px; padding:0 6px; margin-left:8px; font-size:12px }
@@ -114,7 +117,7 @@ const commit = (repo, c) => el("div", {}, el("a", {class:"mono", href:`https://g
   c.sha.slice(0, 9)), " " + c.subject);
 
 const step = e => e.phase === "qemu" && e.test
-  ? `${e.test}, ${e.done}${e.total ? " von " + e.total : ""} Tests${e.fails.length ? `, ${e.fails.length} rot` : ""}` : PHASE[e.phase] || e.phase;
+  ? `${e.done}${e.total ? " / " + e.total : " Tests"}${e.fails.length ? `, ${e.fails.length} rot` : ""}  ${e.test}` : PHASE[e.phase] || e.phase;
 
 // Offenes Log. Geholt wird immer nur, was seit dem letzten Mal dazukam; Neues
 // wird unten angehängt. Mitgescrollt wird nur, wenn man ganz unten steht.
@@ -167,7 +170,7 @@ function info(name, round, e) {
   if (at >= LOGS) open.log = null;     // Platz ist wieder vergeben
   $("info").replaceChildren(...[el("h2", {}, name),
     el("div", {class:kind(e)}, el("span", {class:"ic"}, icon(e)), " " + WORD[e.status] +
-      (e.counts ? ` (${e.counts[0]} pass, ${e.counts[1]} fail, ${e.counts[2]} skip)` : "") +
+      (e.counts ? ` (${e.counts[0]} pass, ${e.counts[1]} fail, ${e.counts[2]} skip${e.total > e.counts[0] + e.counts[1] + e.counts[2] ? `, ${e.total - e.counts[0] - e.counts[1] - e.counts[2]} ohne Ergebnis` : ""})` : "") +
       (e.seconds ? `, ${min(e.seconds)}` : "") + (open.running ? ": " + step(e) : "")),
     e.reason ? el("div", {class:"muted"}, e.reason) : null,
     commit("uclibc-ng", round.uclibc), commit("uclibc-ng-test", round.test),
@@ -211,7 +214,8 @@ function draw() {
   const run = all.filter(([, e]) => e.status === "running").sort((a, b) => a[1].since - b[1].since);
   $("running").replaceChildren(...run.map(([t, e]) => el("li", {}, el("div", {class:"row"},
       el("button", {class:"link", onclick:() => detail(t, r, e)}, t), el("span", {class:"muted"}, min(now - e.since))),
-      el("div", {class:"mono muted"}, step(e)))),
+      el("div", {class:"mono muted step"}, step(e)),
+      el("div", {class:"prog"}, e.phase === "qemu" && e.total ? el("i", {style:`width:${Math.min(100, 100 * e.done / e.total)}%`}) : null))),
     ...(run.length ? [] : [el("li", {class:"muted"}, "nichts")]));
   const last = all.filter(([, e]) => e.at).sort((a, b) => b[1].at - a[1].at).slice(0, 8);
   $("recent").replaceChildren(...last.map(([t, e]) => el("li", {class:"row " + kind(e)},

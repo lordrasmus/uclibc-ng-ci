@@ -88,9 +88,21 @@ class StateTest(unittest.TestCase):
         r = json.loads((self.root / "status.json").read_text())["rounds"][0]
         self.assertEqual((r["state"], r["targets"]), ("aborted", {}))
 
+    def test_zahl_der_aktiven_tests(self):
+        from ci_state import RUNNER_LIST
+        f = self.root / "src" / RUNNER_LIST
+        f.parent.mkdir(parents=True)
+        f.write_text("0 a a x ./a\n0 b b x ./b\n")
+        (self.root / "src/log.txt").write_text("RUN a\r\nPASS a\r\nRUN b\r\n")
+        s = State(self.root, U, T, ["x"], False)
+        s.running("x", "qemu", self.root)
+        s.publish(True)
+        e = s.round["targets"]["x"]
+        self.assertEqual((e["done"], e["total"], e["test"]), (1, 2, "b"))
+
     def test_fortschritt(self):
         from ci_state import progress
-        p = progress(".... PASS a\n.... FAIL b\n.... SKIP c\nRUN tst-d\n")
+        p = progress("PASS a\nFAIL b\nSKIP c\n\tSKIP innen: x\nRUN tst-d\n")
         self.assertEqual(p, {"test": "tst-d", "done": 3, "fails": ["b"]})
 
 
