@@ -262,7 +262,7 @@ async function showTarget(name) {
   const c = targets[name];
   if (!c) return show(el("p", {}, "Dieses Target gibt es in targets.yml nicht mehr."));
   const kconf = c.qemu_kernel.replace(/\.img$/, ".config"), qemu = c.qemu_cmd.split(" ")[0];
-  const pack = `devel_pack_${name}.tar`, img = RAW + "uclibc-ng-qemu-imgs/main/";
+  const last = rounds().slice(0, LOGS).find(r => r.targets[name] && r.targets[name].log), img = RAW + "uclibc-ng-qemu-imgs/main/";
   const file = (url, text) => el("a", {class:"mono", href:url}, text);
   const text = (url, name) => el("button", {class:"link mono", onclick:ev => save(ev, url, name)}, name);
   const row = (k, ...v) => [el("dt", {}, k), el("dd", {}, ...v)];
@@ -272,7 +272,8 @@ async function showTarget(name) {
       ...row("Kernel-Image", file(img + c.qemu_kernel, c.qemu_kernel)),
       ...row("Kernel .config", text(img + kconf, kconf)),
       ...row("qemu", file(`${img}qemu-bin/${qemu}.xz`, qemu + ".xz")),
-      ...row("Devel-Package", file("../uploads/" + pack, pack), el("div", {class:"muted"}, "alles zusammen, oder ", el("code", {}, "uc_devel -d " + name))),
+      ...row("Letztes Log", last ? el("button", {class:"link", onclick:() => { d.close(); detail(name, last, last.targets[name]); }},
+        `${when(last.started)}, ${WORD[last.targets[name].status]}`) : "keins"),
       ...row("Kernel", `${c.kernel_vers}, ARCH=${c.kernel_arch}`),
       ...row("gcc-Präfix", el("code", {}, c.gcc_prefix)),
       ...row("qemu-Aufruf", el("pre", {}, c.qemu_cmd))),
