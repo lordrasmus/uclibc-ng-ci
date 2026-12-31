@@ -10,11 +10,16 @@ status.json:
             während des Laufs)
             in qemu dazu test (läuft gerade), done, total (aus der letzten
             Runde) und fails (bisher)
-  load      Last des Rechners
+            since: bei Rot, seit wann: Liste aus {names: Tests oder [status],
+                 round, uclibc, test: erste rote Runde, good: {round, uclibc,
+                 test} letzte grüne davor, oder null, wenn keine bekannt ist}
             new: bei Rot, was gegenüber dem letzten Ergebnis neu ist
                  (Testnamen, oder [status]); [] = genauso rot wie vorher,
                  fehlt = kein Vergleich möglich
             fixed: true, wenn das letzte Ergebnis rot war und dieses grün ist
+  older     ids der Runden, die nicht mehr in rounds stehen, neueste zuerst;
+            jede liegt als round-<id>.json daneben
+  load      Last des Rechners
 """
 import json
 import os
@@ -27,7 +32,8 @@ from pathlib import Path
 from logpump import LogPump, http_post
 
 RED = ("tests", "suite", "build", "rootfs")
-KEEP = 12
+KEEP = 12         # Runden in status.json
+LOG_SLOTS = 50    # Runden, deren Logs auf dem Server bleiben (web/index.html: LOGS)
 INTERVAL = 10     # s zwischen zwei Meldungen an den Server
 
 
@@ -56,17 +62,45 @@ def progress(log):
             "fails": [n for s, n in done if s == "FAIL"]}
 
 
-def compare(entry, before):
-    """Trägt new/fixed ein; before ist das letzte echte Ergebnis oder None."""
-    if before is None:
-        return
-    if entry["status"] == "pass":
-        if before["status"] in RED:
+def is_red(e):
+    return e["status"] in RED
+
+
+def compare(entry, here, old, target):
+    """Trägt new, since und fixed ein. here beschreibt diese Runde, old sind
+    die früheren Runden, neueste zuerst."""
+    before = [(r, r["targets"][target]) for r in old if target in r["targets"]
+              and (r["targets"][target]["status"] == "pass" or is_red(r["targets"][target]))]
+    if not is_red(entry):
+        if entry["status"] == "pass" and before and is_red(before[0][1]):
             entry["fixed"] = True
-    elif entry["status"] == "tests":
-        entry["new"] = [t for t in entry["fails"] if t not in before.get("fails", [])]
-    elif entry["status"] in RED:
-        entry["new"] = [] if before["status"] == entry["status"] else [entry["status"]]
+        return
+    if entry["status"] == "tests":
+        # Nur gegen vollständige Testläufe vergleichen: war dazwischen der Bau
+        # kaputt, sind die alten Testfehler danach nicht neu.
+        before = [b for b in before if b[1]["status"] in ("pass", "tests")]
+        names = entry["fails"]
+    else:
+        names = [entry["status"]]
+    if before:
+        r, last = before[0]
+        good = {"round": r["id"], "uclibc": r["uclibc"]["sha"], "test": r["test"]["sha"]}
+        was = [] if last["status"] == "pass" else \
+            last["fails"] if last["status"] == "tests" else [last["status"]]
+        known = {n: s for s in last.get("since", []) for n in s["names"]}
+        entry["new"] = [n for n in names if n not in was]
+    else:
+        good, was, known = None, [], {}
+    groups = {}
+    for n in names:
+        if n in known:
+            origin = {k: known[n][k] for k in ("round", "uclibc", "test", "good")}
+        elif n in was:          # Runde von vor der Einführung von since
+            origin = dict(good, good=None)
+        else:
+            origin = dict(here, good=good)
+        groups.setdefault(origin["round"], dict(origin, names=[]))["names"].append(n)
+    entry["since"] = sorted(groups.values(), key=lambda g: g["round"], reverse=True)
 
 
 class State:
@@ -77,7 +111,7 @@ class State:
         # Ältere Runden dieses Repos; eine, die noch "running" sagt, ist tot,
         # denn der eine Runner führt immer nur eine aus.
         self.old = []
-        for f in sorted(self.rounds.glob("*.json"), reverse=True)[:KEEP - 1]:
+        for f in sorted(self.rounds.glob("*.json"), reverse=True):
             r = json.loads(f.read_text())
             if r["state"] == "running":
                 self.close(r, "aborted")
@@ -88,7 +122,7 @@ class State:
                       "state": "running", "started": now, "uclibc": uclibc, "test": test,
                       # Logs heißen nach diesem Platz, so überschreiben sie auf dem
                       # Server die der Runde, die gerade aus der Liste fällt.
-                      "slot": (self.old[0].get("slot", 0) + 1) % KEEP if self.old else 0,
+                      "slot": (self.old[0].get("slot", 0) + 1) % LOG_SLOTS if self.old else 0,
                       "targets": {t: {"status": "queued"} for t in targets}}
         self.last_publish = 0
         self.uploading = None
@@ -97,6 +131,10 @@ class State:
         if upload:
             self.pump = LogPump(http_post(os.environ["UPLOAD_KEY"]))
             self.pump.thread.start()
+        # Was ab jetzt nicht mehr in status.json steht, einzeln ablegen; die
+        # letzten paar nochmal, falls ein Upload verloren ging.
+        for r in self.old[KEEP - 1:KEEP + 2]:
+            self.send(self.rounds / f"{r['id']}.json", f"round-{r['id']}.json")
         self.publish(True)
 
     @staticmethod
@@ -146,7 +184,9 @@ class State:
         if "counts" in result:
             e["counts"] = [result["counts"][k] for k in ("PASS", "FAIL", "SKIP")]
             e["fails"] = [n for n, t in result["tests"].items() if t[0] == "FAIL"]
-        compare(e, self.before(result["target"]))
+        r = self.round
+        compare(e, {"round": r["id"], "uclibc": r["uclibc"]["sha"], "test": r["test"]["sha"]},
+                self.old, result["target"])
         if self.pump and (out / "infos.log").exists():
             e["log"] = self.log_name(result["target"])
             self.pump.add(e["log"], out)
@@ -174,7 +214,8 @@ class State:
         write_json(self.rounds / f"{self.round['id']}.json", self.round)
         status = self.root / "status.json"
         write_json(status, {"updated": int(time.time()), "load": round(os.getloadavg()[0]),
-                            "rounds": [self.round] + self.old})
+                            "rounds": [self.round] + self.old[:KEEP - 1],
+                            "older": [r["id"] for r in self.old[KEEP - 1:]]})
         # Nie zwei zugleich: ein verspäteter Versuch würde den neueren Stand
         # auf dem Server überschreiben.
         if self.uploading and self.uploading.poll() is None:

@@ -61,7 +61,7 @@ pre { font:12px/1.4 ui-monospace,monospace; background:var(--page); padding:10px
   overflow:auto; overscroll-behavior:contain; white-space:pre-wrap; overflow-wrap:anywhere; margin:12px 0 }
 .link { font:inherit; background:none; border:0; padding:0; color:inherit; cursor:pointer; text-align:left; overflow-wrap:anywhere }
 .link:hover { text-decoration:underline }
-dialog button { font:inherit; padding:4px 12px }
+dialog button,#more { font:inherit; padding:4px 12px }
 @media (max-width:640px) { tbody th { max-width:46vw; overflow:hidden; text-overflow:ellipsis } }
 </style>
 </head>
@@ -76,7 +76,8 @@ dialog button { font:inherit; padding:4px 12px }
 <div class="controls"><input type="search" id="filter" placeholder="Target filtern" aria-label="Target filtern">
 <label><input type="checkbox" id="odd"> nur mit Rot in einer der Runden</label>
 <span class="muted">✓ grün · ✗ rot mit Zahl der Fehler · roter Grund = neu rot · ! Infrastruktur · ▶ läuft</span></div>
-<div class="wrap"><table id="grid"></table></div></section>
+<div class="wrap"><table id="grid"></table></div>
+<p style="margin:12px 0 0"><button id="more" hidden>Ältere Runden laden</button></p></section>
 <dialog id="detail"><div id="info"></div><pre id="log" tabindex="0"></pre>
 <div class="foot"><button id="close">Schließen</button><a id="raw">Log einzeln öffnen</a>
 <span id="follow" class="muted"></span><span id="lognote" class="stale"></span></div></dialog>
@@ -89,6 +90,8 @@ const WORD = {pass:"grün", tests:"Tests rot", suite:"Suite nicht durchgelaufen"
 const PHASE = {infos:"vorbereiten", build:"baut uClibc-ng", rootfs:"baut Testsuite und Rootfs",
   devel_pack:"packt Devel-Package", cpio:"schreibt Rootfs ins Kernel-Image", qemu:"testet in qemu"};
 const $ = id => document.getElementById(id);
+const LOGS = 50;                 // so viele Runden bleiben die Logs liegen (ci_state.py)
+let older = [];                  // nachgeladene ältere Runden
 let data = null, open = null;   // open: was der Dialog zeigt
 
 // Alles über textContent: Commit-Titel und Testnamen sind fremder Text.
@@ -143,20 +146,35 @@ function mark() {
   const pre = $("log"), run = open && open.running;
   $("follow").textContent = !run ? "" : atEnd(pre) ? "folgt dem Log" : "angehalten, Ende-Taste folgt wieder";
 }
+// "seit abc123456 (30.12. 14:20), davor grün mit def…"
+function sinceText(g) {
+  const [d, t] = g.round.split("-"), at = `${d.slice(6)}.${d.slice(4, 6)}. ${t.slice(0, 2)}:${t.slice(2, 4)}`;
+  const u = (repo, sha) => el("a", {class:"mono", href:`https://github.com/lordrasmus/${repo}/commit/${sha}`}, sha.slice(0, 9));
+  const diff = (repo, k) => !g.good || g.good[k] === g[k] ? null
+    : el("a", {class:"mono", href:`https://github.com/lordrasmus/${repo}/compare/${g.good[k]}...${g[k]}`}, `${repo}: ${g.good[k].slice(0, 9)}…${g[k].slice(0, 9)}`);
+  if (!g.good) return ["mindestens seit ", u("uclibc-ng", g.uclibc), ` (${at}, kein früheres grünes Ergebnis)`];
+  const diffs = [diff("uclibc-ng", "uclibc"), diff("uclibc-ng-test", "test")].filter(Boolean);
+  return ["seit ", u("uclibc-ng", g.uclibc), ` (${at}), `,
+    ...(diffs.length ? ["Änderungen: ", ...diffs.flatMap((x, i) => i ? [", ", x] : [x])] : ["davor mit denselben Commits grün, also vermutlich ein Wackler"])];
+}
 function info(name, round, e) {
   const list = (title, items) => items && items.length
     ? el("div", {}, title + ": ", el("span", {class:"mono"}, items.join(", "))) : null;
   open.running = e.status === "running"; open.log = e.log;
+  const at = rounds().findIndex(x => x.id === round.id);
+  if (at >= LOGS) open.log = null;     // Platz ist wieder vergeben
   $("info").replaceChildren(...[el("h2", {}, name),
     el("div", {class:kind(e)}, el("span", {class:"ic"}, icon(e)), " " + WORD[e.status] +
       (e.counts ? ` (${e.counts[0]} pass, ${e.counts[1]} fail, ${e.counts[2]} skip)` : "") +
       (e.seconds ? `, ${min(e.seconds)}` : "") + (open.running ? ": " + step(e) : "")),
     e.reason ? el("div", {class:"muted"}, e.reason) : null,
     commit("uclibc-ng", round.uclibc), commit("uclibc-ng-test", round.test),
-    list("Neu rot", e.status === "tests" ? e.new : null), list("Alle Fehler", e.fails)].filter(Boolean));
-  $("log").hidden = !e.log;
-  $("raw").hidden = !e.log;
-  if (e.log) $("raw").href = e.log;
+    ...(e.since || []).map(g => el("div", {}, el("span", {class:"mono"}, g.names.slice(0, 40).join(", ") +
+      (g.names.length > 40 ? ` und ${g.names.length - 40} weitere` : "")), " ", ...sinceText(g))),
+    e.since ? null : list("Alle Fehler", e.fails)].filter(Boolean));
+  $("log").hidden = !open.log;
+  $("raw").hidden = !open.log;
+  if (open.log) $("raw").href = open.log;
   mark();
 }
 function detail(name, round, e) {
@@ -169,7 +187,7 @@ function detail(name, round, e) {
 }
 
 function draw() {
-  const rounds = data.rounds, r = rounds[0], now = Date.now() / 1000, age = now - data.updated;
+  const r = data.rounds[0], now = Date.now() / 1000, age = now - data.updated;
   const stale = r && r.state === "running" && age > 180;
   $("updated").textContent = stale ? `Keine Meldung seit ${min(age)}, der Lauf hängt vielleicht` : `Stand ${new Date(data.updated * 1000).toLocaleTimeString("de-DE")}` + (data.load != null ? `, Last ${data.load}` : "");
   $("updated").className = stale ? "stale" : "muted";
@@ -203,14 +221,42 @@ function draw() {
     ...(last.length ? [] : [el("li", {class:"muted"}, "nichts")]));
   grid();
   if (open) {
-    const o = rounds.find(x => x.id === open.round);
+    const o = rounds().find(x => x.id === open.round);
     if (o && o.targets[open.name]) info(open.name, o, o.targets[open.name]);
     pull();
   }
 }
 
+// Alle geladenen Runden, neueste zuerst. Eine Runde wandert irgendwann aus
+// status.json zu den älteren und kann dann doppelt da sein.
+function rounds() {
+  const ids = new Set(data.rounds.map(r => r.id));
+  return [...data.rounds, ...older.filter(r => !ids.has(r.id))].sort((a, b) => a.id < b.id ? 1 : -1);
+}
+const missing = () => (data.older || []).filter(id => !older.some(r => r.id === id));
+$("more").onclick = async () => {
+  const b = $("more"), want = missing().slice(0, 12);
+  b.disabled = true;
+  const got = await Promise.allSettled(want.map(async id => {
+    const res = await fetch(`round-${id}.json`);
+    if (!res.ok) throw new Error(id);
+    return res.json();
+  }));
+  older.push(...got.filter(g => g.status === "fulfilled").map(g => g.value));
+  b.disabled = false;
+  const bad = got.filter(g => g.status === "rejected").length;
+  grid();
+  if (bad) b.textContent = `${bad} Runden nicht lesbar, nochmal versuchen`;
+};
+
 function grid() {
-  const rounds = data.rounds, want = $("filter").value.trim().toLowerCase(), odd = $("odd").checked;
+  const all = rounds(), left = missing().length;
+  $("more").hidden = !left;
+  $("more").textContent = `Ältere Runden laden (${left})`;
+  drawGrid(all);
+}
+function drawGrid(rounds) {
+  const want = $("filter").value.trim().toLowerCase(), odd = $("odd").checked;
   const names = [...new Set(rounds.flatMap(r => Object.keys(r.targets)))].sort().filter(t => t.toLowerCase().includes(want)
     && (!odd || rounds.some(r => r.targets[t] && kind(r.targets[t]) === "red")));
   $("grid").replaceChildren(
