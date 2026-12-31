@@ -1,0 +1,164 @@
+#!/usr/bin/env python3
+"""Der Dienst der CI und seine Bedienung.
+
+  ci_service serve                          Dienst (systemd, siehe deploy/)
+  ci_service status                         Stand in Kurzform
+  ci_service run [--uclibc REF] [--test REF] [target ...]
+                                            Runde von Hand, ohne Targets alle;
+                                            REF ist ein Branch oder eine volle SHA
+  ci_service stage2 <runde>                 Stufe 2 trotz neuem Rot starten
+  ci_service abort <runde>                  Runde samt Commit-Suche abbrechen
+  ci_service pause | resume                 nichts Neues starten / weitermachen
+  ci_service check                          lässt sich diese Fassung starten?
+"""
+import argparse
+import json
+import os
+import shutil
+import signal
+import sqlite3
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent
+sys.path.insert(0, str(ROOT))
+
+from ci_state import Web
+from scheduler import Config, Scheduler
+
+
+class Updater:
+    """Neue Fassungen dieses Repos: jede liegt in versions/<sha>, "current"
+    zeigt auf die gültige. Laufende Targets behalten ihre alte."""
+
+    def __init__(self, base):
+        self.base, self.repo = base, base / "uclibc-ng-ci.git"
+        self.versions, self.bad, self.last = base / "versions", None, 0
+
+    def git(self, *args):
+        return subprocess.run(["git", "-C", str(self.repo), *args], check=True, timeout=120,
+                              stdout=subprocess.PIPE, text=True).stdout.strip()
+
+    def update(self, scheduler):
+        """True, wenn eine neue Fassung bereitsteht."""
+        if time.time() - self.last < 60 or ROOT.parent != self.versions:
+            return False
+        self.last = time.time()
+        try:
+            sha = self.git("ls-remote", "origin", "refs/heads/master").split()[0]
+            if sha in (self.bad, ROOT.name):
+                return False
+            self.git("fetch", "-q", "origin", "+refs/heads/master:refs/heads/master")
+            new = self.versions / sha
+            if not new.exists():
+                part = self.versions / (sha + ".part")
+                shutil.rmtree(part, ignore_errors=True)
+                part.mkdir()
+                self.git("--work-tree", str(part), "checkout", "-q", "-f", sha, "--", ".")
+                part.rename(new)
+            env = {k: v for k, v in os.environ.items() if k != "UPLOAD_KEY"}
+            for cmd in ([str(new / "ci_service"), "check"],
+                        [sys.executable, "-B", "-m", "unittest", "discover", "-s", "tests"]):
+                p = subprocess.run(cmd, cwd=new, env=env, timeout=300, text=True,
+                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+                if p.returncode:
+                    self.bad = sha
+                    scheduler.update_error = f"CI-Fassung {sha[:9]} abgelehnt: {p.stdout.strip()[-200:]}"
+                    print(p.stdout, flush=True)
+                    return False
+        except (OSError, subprocess.SubprocessError, IndexError) as e:
+            print("Selbst-Update:", e, flush=True)
+            return False
+        link = self.base / "current.part"
+        link.unlink(missing_ok=True)
+        link.symlink_to(new)
+        link.rename(self.base / "current")
+        # Alte Fassungen weg, außer es läuft noch ein Target daraus
+        used = {self.version_of(j["pid"]) for j in scheduler.jobs("running")}
+        for d in self.versions.iterdir():
+            if d.name not in used | {sha, ROOT.name}:
+                shutil.rmtree(d, ignore_errors=True)
+        print("neue Fassung", sha, flush=True)
+        return True
+
+    def version_of(self, pid):
+        try:
+            args = Path(f"/proc/{pid}/cmdline").read_text().split("\0")
+        except OSError:
+            return None
+        return next((Path(a).parent.name for a in args if a.endswith("/run_target")), None)
+
+
+def serve(cfg):
+    key = os.environ.pop("UPLOAD_KEY", None)
+    if not key:
+        print("UPLOAD_KEY fehlt, die Webseite bekommt nichts", flush=True)
+    s = Scheduler(cfg, Web(cfg.base / "state", key), version=ROOT.name[:12])
+    up = Updater(cfg.base)
+    stop = []
+    signal.signal(signal.SIGTERM, lambda *_: stop.append(1))
+    signal.signal(signal.SIGINT, lambda *_: stop.append(1))
+    # Ende heißt nur: der Dienst geht, die Targets laufen weiter
+    while not stop and not up.update(s):
+        s.tick()
+        time.sleep(1)
+
+
+def status(base):
+    d = json.loads((base / "state/status.json").read_text())
+    svc = d.get("service", {})
+    print(f"Stand vor {time.time() - d['updated']:.0f} s, Last {d['load']}, wartend {svc.get('waiting')}"
+          + (", PAUSE" if svc.get("paused") else "") + (f", FEHLER {svc['error']}" if svc.get("error") else ""))
+    for r in d["rounds"][:5]:
+        n = {}
+        for e in r["targets"].values():
+            n[e["status"]] = n.get(e["status"], 0) + 1
+        print(r["id"], r["state"], "Stufe", r.get("stage", "-"), r["uclibc"]["sha"][:9], r["test"]["sha"][:9], n)
+        for h in r.get("hunts", []):
+            print("   ", h["state"], h["names"][:4], h["target"], h.get("result", f"noch {h.get('left', '?')}"))
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--base", type=Path, default=Config.base)
+    sub = ap.add_subparsers(dest="what", required=True)
+    for name in ("serve", "status", "pause", "resume", "check"):
+        sub.add_parser(name)
+    p = sub.add_parser("run")
+    p.add_argument("--uclibc", default="master")
+    p.add_argument("--test", default="master")
+    p.add_argument("targets", nargs="*")
+    for name in ("stage2", "abort"):
+        sub.add_parser(name).add_argument("round")
+    args = ap.parse_args()
+    cfg = Config(base=args.base)
+    if args.what == "serve":
+        return serve(cfg)
+    if args.what == "status":
+        return status(args.base)
+    if args.what == "check":
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            s = Scheduler(Config(base=Path(d)), Web(Path(d)))
+            print(len(s.targets), "Targets, Stufe 1:", len(s.stage1))
+        return
+    cmd = {k: v for k, v in vars(args).items() if k != "base"}
+    if args.what == "run":
+        import yaml
+        unknown = set(args.targets) - set(yaml.safe_load((ROOT / "targets.yml").read_text()))
+        if unknown:
+            ap.error(f"unbekannte Targets: {sorted(unknown)}")
+    db = sqlite3.connect(f"file:{args.base}/state/ci.db?mode=rw", uri=True, timeout=30)
+    if args.what in ("stage2", "abort") and not db.execute(
+            "SELECT 1 FROM rounds WHERE id = ?", (args.round,)).fetchone():
+        ap.error("diese Runde gibt es nicht")
+    with db:
+        db.execute("INSERT INTO commands (cmd) VALUES (?)", (json.dumps(cmd),))
+    print("übergeben, siehe: ci_service status")
+
+
+if __name__ == "__main__":
+    sys.exit(main())

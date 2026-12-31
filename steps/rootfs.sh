@@ -250,6 +250,12 @@ fi
 
 echo "=== Build RootFS Image"
 (
+if [ -n "$ONLY_TESTS" ] ; then
+  # Bisect: nur die gefragten Tests, Spalte 3 ist der Name im Log
+  L=rootfs/usr/lib/uclibc-ng-test/test/uclibcng-testrunner.in
+  awk -v want="$ONLY_TESTS" 'BEGIN { split(want, w, ","); for (i in w) ok[w[i]] = 1 } $3 in ok' $L > only.in
+  cat only.in > $L
+fi
 ( cd rootfs ; ln -s lib lib32 )
 ( cd rootfs ; ln -s lib lib64 )
 ( cd rootfs ; ln -s lib libx32 )

@@ -1,0 +1,20 @@
+[Unit]
+Description=uClibc-ng CI
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=runner
+WorkingDirectory=/home/runner/uclibc-ci
+Environment=PYTHONDONTWRITEBYTECODE=1
+# UPLOAD_KEY=..., nur für root lesbar
+EnvironmentFile=/etc/uclibc-ci.env
+ExecStart=/home/runner/uclibc-ci/current/ci_service serve
+# Auch nach dem normalen Ende: so übernimmt der Dienst eine neue Fassung
+Restart=always
+RestartSec=5
+# Die laufenden Targets überleben einen Neustart des Dienstes
+KillMode=process
+
+[Install]
+WantedBy=multi-user.target

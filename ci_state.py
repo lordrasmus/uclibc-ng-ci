@@ -2,8 +2,17 @@
 
 status.json:
   updated   Zeitpunkt der letzten Meldung (Unix-Zeit)
-  rounds    neueste zuerst: id, state (running|done|aborted), started, finished,
-            uclibc/test je {sha, subject}, targets {name: Eintrag}
+  load      Last des Rechners
+  service   Zustand des Dienstes: ci (Commit), paused, error (z. B. GitHub nicht
+            erreichbar), waiting (Aufträge in der Schlange)
+  rounds    neueste zuerst: id (Startzeit in UTC), started, finished,
+            uclibc/test je {sha, subject}, targets {name: Eintrag}, hunts,
+            state: running    Stufe 1 oder 2 läuft
+                   blocked    Stufe 1 ist neu rot, Stufe 2 wartet bis blocked_until
+                   done       fertig
+                   superseded von einer neueren Runde abgelöst
+                   aborted    von Hand abgebrochen
+            stage 1|2, stage1: die Targets der Stufe 1, manual: von Hand gestartet
   Eintrag   status: queued|running|pass|tests|suite|build|rootfs|infra
             phase/since (nur running), counts [pass, fail, skip], fails, reason,
             seconds, at (fertig um), log (Dateiname neben status.json, wächst
@@ -17,9 +26,15 @@ status.json:
                  (Testnamen, oder [status]); [] = genauso rot wie vorher,
                  fehlt = kein Vergleich möglich
             fixed: true, wenn das letzte Ergebnis rot war und dieses grün ist
+            checking: true, solange das neue Rot wiederholt wird
+            flaky: Tests, die beim Wiederholen grün waren (zählen nicht als rot)
+            devel_pack: nur, wenn mit dem Devel-Package etwas nicht stimmt
+  hunts     Suche nach dem Commit, der etwas rot gemacht hat:
+            {names, targets, target (hier wird gesucht), state: waiting|running|
+             done, steps, left (Commits, die noch in Frage kommen), result}
+            result: {kind: commit|env|flaky|unknown, repo, sha, subject, sure, text}
   older     ids der Runden, die nicht mehr in rounds stehen, neueste zuerst;
             jede liegt als round-<id>.json daneben
-  load      Last des Rechners
 """
 import json
 import os
@@ -76,7 +91,7 @@ def is_red(e):
 
 
 def compare(entry, here, old, target):
-    """Trägt new, since und fixed ein. here beschreibt diese Runde, old sind
+    """Trägt new, red_since und fixed ein. here beschreibt diese Runde, old sind
     die früheren Runden, neueste zuerst."""
     before = [(r, r["targets"][target]) for r in old if target in r["targets"]
               and (r["targets"][target]["status"] == "pass" or is_red(r["targets"][target]))]
@@ -112,130 +127,79 @@ def compare(entry, here, old, target):
     entry["red_since"] = sorted(groups.values(), key=lambda g: g["round"], reverse=True)
 
 
-class State:
-    def __init__(self, root, uclibc, test, targets, upload):
-        self.root, self.upload, self.uploads = root, upload, []
-        self.rounds = root / "rounds"
-        self.rounds.mkdir(parents=True, exist_ok=True)
-        # Ältere Runden dieses Repos; eine, die noch "running" sagt, ist tot,
-        # denn der eine Runner führt immer nur eine aus.
-        self.old = []
-        for f in sorted(self.rounds.glob("*.json"), reverse=True):
-            r = json.loads(f.read_text())
-            if r["state"] == "running":
-                self.close(r, "aborted")
-                write_json(f, r)
-            self.old.append(r)
-        now = int(time.time())
-        self.round = {"id": time.strftime("%Y%m%d-%H%M%S", time.localtime(now)),
-                      "state": "running", "started": now, "uclibc": uclibc, "test": test,
-                      # Logs heißen nach diesem Platz, so überschreiben sie auf dem
-                      # Server die der Runde, die gerade aus der Liste fällt.
-                      "slot": (self.old[0].get("slot", 0) + 1) % LOG_SLOTS if self.old else 0,
-                      "targets": {t: {"status": "queued"} for t in targets}}
-        self.last_publish = 0
-        self.uploading = None
-        self.outs = {}
-        self.pump = None
-        if upload:
-            self.pump = LogPump(http_post(os.environ["UPLOAD_KEY"]))
-            self.pump.thread.start()
-        # Was ab jetzt nicht mehr in status.json steht, einzeln ablegen; die
-        # letzten paar nochmal, falls ein Upload verloren ging.
-        for r in self.old[KEEP - 1:KEEP + 2]:
-            self.send(self.rounds / f"{r['id']}.json", f"round-{r['id']}.json")
-        self.publish(True)
+def entry_of(result):
+    """Eintrag für status.json aus einem result.json."""
+    e = {"status": result["status"], "seconds": result["total_seconds"], "at": int(time.time())}
+    if result.get("reason"):
+        e["reason"] = result["reason"]
+    if result.get("active"):
+        e["total"] = result["active"]
+    if result.get("devel_pack", "ok") != "ok":
+        e["devel_pack"] = result["devel_pack"]
+    if "counts" in result:
+        e["counts"] = [result["counts"][k] for k in ("PASS", "FAIL", "SKIP")]
+        e["fails"] = [n for n, t in result["tests"].items() if t[0] == "FAIL"]
+    return e
 
-    @staticmethod
-    def close(r, state):
-        r["state"], r["finished"] = state, int(time.time())
-        for t, e in list(r["targets"].items()):
-            if e["status"] in ("queued", "running"):
-                del r["targets"][t]
 
-    def running(self, target, phase, out):
-        self.outs[target] = out
-        e = self.round["targets"][target]
-        if e.get("phase") != phase:
-            e = {"status": "running", "phase": phase, "since": e.get("since", int(time.time()))}
-            self.round["targets"][target] = e
-            # Erst ab dem ersten Schritt, vorher liegen dort noch alte Logs
-            if self.pump and phase != "vorbereiten":
-                e["log"] = self.log_name(target)
-                self.pump.add(e["log"], out)
+def observe(entry, out):
+    """Fortschritt eines laufenden Targets in seinen Eintrag schreiben."""
+    if entry.get("phase") != "qemu":
+        return
+    entry.update(progress(tail(out / "src" / "log.txt", 1 << 20)))
+    if "total" not in entry:
+        total = active_tests(out / "src")
+        if total:
+            entry["total"] = total
 
-    def log_name(self, target):
-        return f"{self.round['slot']:02d}-{target}.log"
 
-    def observe(self):
-        """Fortschritt der laufenden Targets."""
-        for target, out in self.outs.items():
-            e = self.round["targets"][target]
-            if e["phase"] == "qemu":
-                e.update(progress(tail(out / "src" / "log.txt", 1 << 20)))
-                if "total" not in e:
-                    total = active_tests(out / "src")
-                    if total:
-                        e["total"] = total
+class Web:
+    """Schreibt status.json und bringt es samt Logs auf den Webserver."""
 
-    def finished(self, result, out):
-        self.outs.pop(result["target"], None)
-        e = {"status": result["status"], "seconds": result["total_seconds"],
-             "at": int(time.time())}
-        if result["reason"]:
-            e["reason"] = result["reason"]
-        if result.get("active"):
-            e["total"] = result["active"]
-        if "counts" in result:
-            e["counts"] = [result["counts"][k] for k in ("PASS", "FAIL", "SKIP")]
-            e["fails"] = [n for n, t in result["tests"].items() if t[0] == "FAIL"]
-        r = self.round
-        compare(e, {"round": r["id"], "uclibc": r["uclibc"]["sha"], "test": r["test"]["sha"]},
-                self.old, result["target"])
-        if self.pump and (out / "infos.log").exists():
-            e["log"] = self.log_name(result["target"])
-            self.pump.add(e["log"], out)
-            self.pump.done(e["log"])
-        self.round["targets"][result["target"]] = e
-        self.publish()
-
-    def finish(self, state):
-        self.outs.clear()       # bei Abbruch sind noch welche darin
-        self.close(self.round, state)
-        self.publish(True)
+    def __init__(self, root, key=None):
+        self.root, self.key = root, key
+        self.last = self.stamp = 0
+        self.sent, self.uploads = {}, {}
+        self.pump = LogPump(http_post(key)) if key else None
         if self.pump:
-            self.pump.finish()
-        for p in self.uploads:
-            try:
-                p.wait(120)
-            except subprocess.TimeoutExpired:
-                p.kill()
+            self.pump.thread.start()
 
-    def publish(self, now=False):
-        """Schreibt den Stand; auf den Server höchstens alle INTERVAL s."""
-        if not now and time.monotonic() - self.last_publish < INTERVAL:
+    def log(self, name, out):
+        if self.pump:
+            self.pump.add(name, out)
+
+    def log_done(self, name):
+        if self.pump:
+            self.pump.done(name)
+
+    def publish(self, rounds, extra, now=False):
+        """rounds: neueste zuerst. Auf den Server höchstens alle INTERVAL s."""
+        if not now and time.monotonic() - self.last < INTERVAL:
             return
-        self.last_publish = time.monotonic()
-        self.observe()
-        write_json(self.rounds / f"{self.round['id']}.json", self.round)
-        status = self.root / "status.json"
-        write_json(status, {"updated": int(time.time()), "load": round(os.getloadavg()[0]),
-                            "rounds": [self.round] + self.old[:KEEP - 1],
-                            "older": [r["id"] for r in self.old[KEEP - 1:]]})
-        # Nie zwei zugleich: ein verspäteter Versuch würde den neueren Stand
-        # auf dem Server überschreiben.
-        if self.uploading and self.uploading.poll() is None:
-            if not now:
-                return
-            self.uploading.wait()
-        self.uploading = self.send(status, "status.json")
+        self.last = time.monotonic()
+        # Was aus status.json fällt, einzeln ablegen; die letzten paar bei jeder
+        # Änderung (und nach einem Neustart) nochmal.
+        for r in rounds[KEEP - 1:KEEP + 3]:
+            f = self.root / f"round-{r['id']}.json"
+            text = json.dumps(r)
+            if self.sent.get(f.name) != text and self.send(f, r):
+                self.sent[f.name] = text
+        self.send(self.root / "status.json",
+                  {"updated": int(time.time()), "load": round(os.getloadavg()[0]), **extra,
+                   "rounds": rounds[:KEEP], "older": [r["id"] for r in rounds[KEEP:]]})
 
-    def send(self, path, name):
-        if not self.upload:
-            return None
-        self.uploads = [p for p in self.uploads if p.poll() is None]
-        with open(self.root / "upload.log", "ab") as log:
-            self.uploads.append(subprocess.Popen(
+    def send(self, path, data):
+        write_json(path, data)
+        if not self.key:
+            return True
+        # Je Datei nie zwei zugleich: ein verspäteter Versuch würde den neueren
+        # Stand auf dem Server überschreiben.
+        p = self.uploads.get(path.name)
+        if p and p.poll() is None:
+            return False
+        with open(self.root / "upload.log", "wb") as log:
+            self.uploads[path.name] = subprocess.Popen(
                 [sys.executable, str(Path(__file__).resolve().parent / "tools/upload.py"),
-                 str(path), "ci", name], stdout=log, stderr=log, stdin=subprocess.DEVNULL))
-        return self.uploads[-1]
+                 str(path), "ci", path.name], stdout=log, stderr=log, stdin=subprocess.DEVNULL,
+                env={**os.environ, "UPLOAD_KEY": self.key})
+        return True

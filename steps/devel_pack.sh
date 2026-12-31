@@ -1,7 +1,7 @@
 #!/bin/bash
 # Packt das Devel-Package für uc_devel (früher in z_images_workflow.yml).
 # Aufruf im Arbeitsverzeichnis: devel_pack.sh <target> <zielverzeichnis>
-# Muss vor dem cpio-Schritt laufen, der verändert kernel.img. Name und Aufbau
+# kernel.img muss das unveränderte sein (der cpio-Schritt schreibt hinein). Name und Aufbau
 # liest uc_devel (uc_dev/dev_package.py), nicht ohne Gegenstück dort ändern.
 set -e
 name=devel_pack_$1

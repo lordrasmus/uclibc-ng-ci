@@ -104,11 +104,13 @@ def download(url, dest):
 class Cache:
     """Dateien aus toolchains und uclibc-ng-qemu-imgs, geprüft über die Git-Blob-SHA."""
 
-    def __init__(self, root, seeds):
+    def __init__(self, root, seeds, trees=None):
         self.root = root
         self.seeds = seeds
         self.trees = {}
         self.used = {}
+        if trees:
+            self.trees = json.loads(trees.read_text())
         root.mkdir(parents=True, exist_ok=True)
 
     def lock(self, name):
@@ -256,7 +258,7 @@ def parse_log(path):
 
 def run(args, target, out, result):
     src = out / "src"
-    cache = Cache(args.cache, {"toolchains": [SIBLINGS / "toolchains"]})
+    cache = Cache(args.cache, {"toolchains": [SIBLINGS / "toolchains"]}, args.trees)
     result["files"] = cache.used
 
     tc = cache.blob("toolchains", target["toolchain"] + ".tar.xz")
@@ -285,6 +287,7 @@ def run(args, target, out, result):
            if k in ("HOME", "USER", "LOGNAME", "LANG", "TMPDIR")}
     env["PATH"] = f"{src}/{target['toolchain']}/usr/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
     env["JOBS"] = str(args.jobs)
+    env["ONLY_TESTS"] = args.only
     for key, var in (("toolchain", "CONFIG_TOOLCHAIN"), ("gcc_prefix", "CONFIG_GCC_PREFIX"),
                      ("kernel_vers", "CONFIG_KERNEL_VERS"), ("kernel_dir", "CONFIG_KERNEL_DIR"),
                      ("kernel_arch", "CONFIG_KERNEL_ARCH"), ("config_file", "CONFIG_FILE"),
@@ -304,17 +307,63 @@ def run(args, target, out, result):
 
     if r.step("build", ["bash", str(ROOT / "steps/build.sh")], 3600):
         raise Red("build", "uClibc-ng baut nicht, siehe build.log")
+    if args.until == "build":
+        return
     if r.step("rootfs", ["bash", str(ROOT / "steps/rootfs.sh")], 3600):
         raise Red("rootfs", "Testsuite, Busybox oder Rootfs bauen nicht, siehe rootfs.log")
-    if kernel_img:
-        for name, path in images.items():
-            shutil.copyfile(path, src / name)
-    if args.devel_packs:
-        env.update(DOWNLOAD_TOOLCHAIN=str(tc), DOWNLOAD_BUSYBOX=str(busybox),
-                   DOWNLOAD_KERNEL=str(kernel_src))
-        if r.step("devel_pack", ["bash", str(ROOT / "steps/devel_pack.sh"), result["target"],
-                                 str(args.devel_packs.resolve())], 3600):
-            raise InfraError("Devel-Package fehlgeschlagen, siehe devel_pack.log")
+    if args.until == "rootfs":
+        return
+    if args.only and not active_tests(src):
+        result.update(status="absent", reason="den Test gibt es hier nicht")
+        return
+
+    def place_images():
+        if kernel_img:
+            for name, path in images.items():
+                shutil.copyfile(path, src / name)
+    place_images()
+    try:
+        test(args, target, out, result, r, kernel_img, qemu, qemu_xz if kernel_img else None, minutes)
+    finally:
+        # Nach den Tests und auch bei Rot, aber nicht, wenn wir abgebrochen werden
+        if args.devel_packs and not isinstance(sys.exc_info()[1], KeyboardInterrupt):
+            place_images()      # der cpio-Schritt hat das Rootfs hineingeschrieben
+            env.update(DOWNLOAD_TOOLCHAIN=str(tc), DOWNLOAD_BUSYBOX=str(busybox),
+                       DOWNLOAD_KERNEL=str(kernel_src))
+            try:
+                result["devel_pack"] = devel_pack(args, out, result, r)
+            except OSError as e:
+                result["devel_pack"] = str(e)
+
+
+def devel_pack(args, out, result, r):
+    """Packt das Devel-Package. Ein Fehler hier ändert am Testergebnis nichts."""
+    if r.step("devel_pack", ["bash", str(ROOT / "steps/devel_pack.sh"), result["target"],
+                             str(out / "pack")], 3600):
+        shutil.rmtree(out / "pack", ignore_errors=True)
+        return "fehlgeschlagen, siehe devel_pack.log"
+    # Eine ältere Runde kann später fertig werden als eine neuere und darf
+    # deren Paket nicht überschreiben.
+    name = f"devel_pack_{result['target']}.tar"
+    args.devel_packs.mkdir(parents=True, exist_ok=True)
+    seq = args.devel_packs / (name + ".seq")
+    with open(seq, "a+") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        f.seek(0)
+        if int(f.read() or 0) > args.devel_seq:
+            said = "nicht übernommen, eine neuere Runde war schneller"
+        else:
+            shutil.move(out / "pack" / name, args.devel_packs / (name + ".part"))
+            os.replace(args.devel_packs / (name + ".part"), args.devel_packs / name)
+            f.truncate(0)
+            f.write(str(args.devel_seq))
+            said = "ok"
+    shutil.rmtree(out / "pack")
+    return said
+
+
+def test(args, target, out, result, r, kernel_img, qemu, qemu_xz, minutes):
+    src, tools = out / "src", ROOT / "tools"
     if not kernel_img:
         result["reason"] = "nur gebaut, kein qemu-Kernel"
         return
@@ -360,6 +409,13 @@ def main():
     ap.add_argument("--jobs", type=int, default=8)
     ap.add_argument("--devel-packs", type=Path, metavar="DIR",
                     help="devel_pack_<target>.tar für uc_devel dorthin packen")
+    ap.add_argument("--devel-seq", type=int, default=int(time.time()), metavar="N",
+                    help="Pakete mit größerem N werden nicht überschrieben")
+    ap.add_argument("--out", type=Path, help="Arbeitsverzeichnis dieses Laufs, statt unter --work")
+    ap.add_argument("--trees", type=Path, metavar="JSON",
+                    help="fester Stand von toolchains und uclibc-ng-qemu-imgs")
+    ap.add_argument("--only", default="", metavar="TEST,...", help="nur diese Tests ausführen")
+    ap.add_argument("--until", choices=("build", "rootfs"), help="danach aufhören")
     ap.add_argument("--keep", action="store_true", help="Baubaum behalten")
     args = ap.parse_args()
 
@@ -381,7 +437,8 @@ def main():
     except InfraError as e:
         print(e, file=sys.stderr)
         return 2
-    out = args.work.resolve() / args.target / f"{uclibc[:12]}-{test[:12]}"
+    out = args.out.resolve() if args.out else \
+        args.work.resolve() / args.target / f"{uclibc[:12]}-{test[:12]}"
     out.mkdir(parents=True, exist_ok=True)
     lock = open(out / ".lock", "w")
     try:
@@ -392,7 +449,7 @@ def main():
     for old in out.iterdir():
         if old.name == "src":
             shutil.rmtree(old)
-        elif old.name != ".lock":
+        elif old.name not in (".lock", "run_target.log"):
             old.unlink()
 
     result = {"target": args.target, "uclibc": uclibc, "test": test, "status": "pass",

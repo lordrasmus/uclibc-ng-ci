@@ -1,0 +1,17 @@
+# Stufe 1: läuft bei jedem Push zuerst, der Rest folgt als Stufe 2. Dazu kommen
+# die Targets der Architekturen, deren Dateien sich geändert haben, und die
+# gerade roten.
+# Ausgewählt, damit jede Eigenschaft einmal vorkommt.
+stage1:
+  - x86_64-npt-gcc-13-kernel-4.19.56-shared-vdso-elf      # 64 Bit LE, vDSO
+  - aarch64-be-npt-gcc-15-kernel-6.5.10-shared-elf        # 64 Bit BE, libm ACCURATE mit FMA
+  - i686-npt-gcc-13-kernel-6.18.33-shared-elf             # 32 Bit LE, x87
+  - arm-eabi-le-npt-gcc-9-kernel-6.5.10-shared-vdso-elf   # time64 mit vDSO
+  - powerpc-npt-gcc-12-kernel-6.1.60-shared-elf           # 32 Bit BE
+  - mips64-le-n32-lt-gcc-13-kernel-6.1.60-shared-elf      # linuxthreads, n32
+  - sh4-le-no-gcc-13-kernel-6.1.60-shared-elf             # ohne Threads, shared
+  - alpha-npt-gcc-11-kernel-4.19.56-static-elf            # 64 Bit, statisch
+  - riscv32-npt-gcc-15-kernel-6.18.33-static-nommu-elf    # ohne MMU, NPTL
+  - m68k-cf5208-no-gcc-15-kernel-6.18.37-static-nommu-flat  # ohne MMU, FLAT
+  - avr32-lt-gcc-4-kernel-4.4.302-shared-elf              # gcc 4, linuxthreads
+  - nds32-le-npt-gcc-4.9.3-kernel-3.4.112-shared-elf      # älteste Kernel-Header

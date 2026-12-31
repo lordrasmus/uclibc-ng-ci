@@ -5,8 +5,12 @@ CI für uClibc-ng. Getestet wird immer ein festes Paar aus uClibc-ng und
 
 - `run_target` baut ein Target und lässt die Testsuite in qemu laufen, auch lokal:
   `./run_target mips32r6-le-npt-gcc-15-kernel-6.18.37-shared-elf --uclibc <sha> --test <sha>`
-- `run_round` lässt viele Targets parallel laufen.
-- `.github/workflows/round.yml` startet eine Runde auf dem Runner (Label `uclibc-ci`).
+- `ci_service serve` ist der Dienst auf dem Runner-Container (`deploy/uclibc-ci.service`). Er
+  fragt beide Repos ab und fährt je Push eine Runde: Stufe 1 (`stages.yml`, dazu angefasste
+  Architekturen und gerade rote Targets), danach Stufe 2 mit allen übrigen. Neues Rot wird
+  wiederholt; bleibt es rot, sucht der Dienst den Commit (`hunt.py`) und Stufe 2 wartet.
+  Neue Fassungen dieses Repos holt er sich selbst, wenn deren Tests laufen.
+- Bedienung auf dem Container: `ci_service status|run|stage2|abort|pause|resume`
 - Übersicht: <https://uclibc-ng.tangotanzen.de/ci/>, dieselben Daten für Skripte als
   `status.json` daneben (Aufbau in `ci_state.py`). Die Seite selbst ist `web/index.html`.
 - Tests der CI: `python3 -m unittest discover -s tests`

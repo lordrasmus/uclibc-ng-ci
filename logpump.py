@@ -9,7 +9,7 @@ import threading
 import time
 
 URL = "https://uclibc-ng.tangotanzen.de/ci/append.php"
-STEPS = ("infos", "build", "rootfs", "devel_pack", "cpio")
+STEPS = ("infos", "build", "rootfs", "cpio")
 CHUNK = 4 << 20
 
 
@@ -42,6 +42,7 @@ class Log:
         # Beim Aufräumen wird aus src/log.txt das gleiche guest.log
         if not self.take("qemu", self.out / "guest.log"):
             self.take("qemu", self.out / "src" / "log.txt")
+        self.take("devel_pack", self.out / "devel_pack.log")
         return self.data
 
     def take(self, step, path):

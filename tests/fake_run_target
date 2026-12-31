@@ -1,0 +1,34 @@
+#!/usr/bin/env python3
+"""Statt run_target: das Ergebnis steht als rules.json in den Commits.
+{"<target>": {"status": ..., "fails": [...], "sleep": s}, ...}, "*" gilt für alle.
+Mit "once" sind die Fehler nur beim ersten Lauf (ohne --only) da."""
+import argparse, json, subprocess, sys, time
+from pathlib import Path
+ap = argparse.ArgumentParser()
+ap.add_argument("target")
+for o in ("uclibc", "test", "uclibc-repo", "test-repo", "cache", "trees", "out", "jobs", "only",
+          "until", "devel-packs", "devel-seq"):
+    ap.add_argument("--" + o)
+a = ap.parse_args()
+out = Path(a.out)
+rule = {"status": "pass", "fails": []}
+for repo, sha in ((a.uclibc_repo, a.uclibc), (a.test_repo, a.test)):
+    r = json.loads(subprocess.check_output(["git", "-C", repo, "show", sha + ":rules.json"]))
+    for k in ("*", a.target):
+        x = dict(r.get(k, {}))
+        rule["fails"] = rule["fails"] + x.pop("fails", [])
+        rule.update(x)
+(out / "phase").write_text("qemu")
+time.sleep(rule.get("sleep", 0))
+if rule.get("die"):
+    sys.exit(1)
+only = a.only.split(",") if a.only else None
+fails = [] if rule.get("once") and only else [f for f in rule["fails"] if not only or f in only]
+status = rule["status"]
+res = {"target": a.target, "status": status, "reason": None, "total_seconds": 1}
+if status == "pass":
+    names = only or ["a", "b", "c"]
+    res["tests"] = {n: ["FAIL" if n in fails else "PASS", ""] for n in sorted(set(names) | set(fails))}
+    res["counts"] = {"PASS": len(res["tests"]) - len(fails), "FAIL": len(fails), "SKIP": 0}
+    res["status"] = "tests" if fails else "pass"
+(out / "result.json").write_text(json.dumps(res))

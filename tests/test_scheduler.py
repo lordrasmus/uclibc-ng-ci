@@ -1,0 +1,203 @@
+import contextlib
+import io
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent))
+from ci_state import Web
+from scheduler import Config, Scheduler
+
+TARGETS = {t: {"arch": t.split("-")[0], "qemu_cmd": "qemu -smp 2"} for t in
+           ("arm-1", "arm-2", "mips-1", "mips-2", "sh-1", "xtensa-1", "riscv32-1")}
+
+
+def git(d, *args):
+    env = {**os.environ, "GIT_AUTHOR_NAME": "x", "GIT_AUTHOR_EMAIL": "x@x", "GIT_COMMITTER_NAME": "x",
+           "GIT_COMMITTER_EMAIL": "x@x", "GIT_CONFIG_GLOBAL": "/dev/null"}
+    return subprocess.run(["git", "-C", str(d), *args], check=True, env=env, text=True,
+                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL).stdout.strip()
+
+
+class SchedulerTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.base = Path(tmp.name)
+        self.rules = {}
+        for repo in ("uclibc-ng", "uclibc-ng-test"):
+            src = self.base / "src" / repo
+            src.mkdir(parents=True)
+            git(src, "init", "-q", "-b", "master")
+            self.push(repo, "Anfang", {})
+            git(self.base, "clone", "-q", str(src), str(self.base / repo))
+        quiet = contextlib.redirect_stdout(io.StringIO())
+        quiet.__enter__()
+        self.addCleanup(quiet.__exit__, None, None, None)
+        self.s = self.service()
+        self.addCleanup(lambda: [p.kill() or p.wait() for p in self.s.children.values()])
+
+    def service(self, **kw):
+        cfg = Config(**{"base": self.base, "poll": 0, "start_gap": 0, "attempt_delay": 0,
+                        "max_load": 1e9, "run_target": [sys.executable, str(HERE / "fake_run_target")], **kw})
+        s = Scheduler(cfg, Web(self.base / "state"), TARGETS, ["arm-1", "mips-1"])
+        self.addCleanup(s.db.close)
+        s.fetch_trees = lambda: "trees.json"
+        return s
+
+    def push(self, repo, subject, rules, path="datei"):
+        d = self.base / "src" / repo
+        (d / "rules.json").write_text(json.dumps(rules))
+        f = d / path
+        f.parent.mkdir(parents=True, exist_ok=True)
+        with open(f, "a") as o:
+            o.write(subject + "\n")
+        git(d, "add", "-A")
+        git(d, "commit", "-q", "-m", subject)
+        return git(d, "rev-parse", "HEAD")
+
+    def until(self, cond, s=None, limit=40):
+        end = time.time() + limit
+        while not cond():
+            (s or self.s).tick()
+            time.sleep(0.005)
+            if time.time() > end:
+                self.fail("dauert zu lange: " + json.dumps(list(self.s.rounds.values())[-1], indent=1))
+
+    def settle(self, n):
+        """Bis Runde n fertig ist und keine Suche mehr läuft."""
+        def done():
+            rs = list(self.s.rounds.values())
+            return len(rs) >= n and rs[n - 1]["state"] not in ("running",) and \
+                all(h["state"] == "done" for r in rs for h in r["hunts"])
+        self.until(done)
+        return list(self.s.rounds.values())[n - 1]
+
+    def test_zwei_stufen_und_kein_lauf_ohne_grund(self):
+        r = self.settle(1)
+        self.assertEqual((r["state"], r["stage"], r["stage1"]), ("done", 2, ["arm-1", "mips-1"]))
+        self.assertEqual({t: e["status"] for t, e in r["targets"].items()}, dict.fromkeys(TARGETS, "pass"))
+        ids = [j["target"] for j in self.s.jobs("done")]
+        self.assertEqual((sorted(ids[:2]), len(ids)), (["arm-1", "mips-1"], len(TARGETS)))
+        self.push("uclibc-ng", "nur CI", {}, ".github/workflows/x.yml")
+        for _ in range(5):
+            self.s.tick()
+        self.assertEqual(len(self.s.rounds), 1)
+        r = self.push("uclibc-ng", "sh", {}, "ldso/ldso/sh/x.c") and self.settle(2)
+        self.assertEqual(r["stage1"], ["arm-1", "mips-1", "sh-1"])
+
+    def test_neues_rot_haelt_stufe_2_auf_und_findet_den_commit(self):
+        self.settle(1)
+        self.push("uclibc-ng", "harmlos", {})
+        self.push("uclibc-ng-test", "auch harmlos", {})
+        bad = self.push("uclibc-ng", "kaputt", {"*": {"fails": ["b"]}})
+        self.push("uclibc-ng", "danach", {"*": {"fails": ["b"]}})
+        r = self.settle(2)
+        self.assertEqual((r["state"], r["stage"], len(r["hunts"])), ("blocked", 1, 1))
+        h = r["hunts"][0]
+        self.assertEqual((h["result"]["sha"], h["result"]["subject"], h["result"]["sure"], sorted(h["targets"])),
+                         (bad, "kaputt", True, ["arm-1", "mips-1"]))
+        # Nächster Push, genauso rot: nicht mehr neu, Stufe 2 läuft
+        self.push("uclibc-ng", "weiter", {"*": {"fails": ["b"]}})
+        r = self.settle(3)
+        self.assertEqual((r["state"], r["stage"]), ("done", 2))
+        self.assertEqual(list(self.s.rounds.values())[1]["state"], "superseded")
+        self.assertEqual(r["targets"]["arm-1"]["new"], [])
+        self.assertEqual(r["targets"]["sh-1"]["new"], ["b"])        # dort das erste Mal gemessen
+        self.assertEqual(r["hunts"][0]["result"]["sha"], bad)
+
+    def test_rotes_kommt_mit_in_stufe_1(self):
+        self.settle(1)
+        self.push("uclibc-ng", "kaputt", {"xtensa-1": {"fails": ["b"]}})
+        r = self.settle(2)
+        self.assertEqual((r["state"], r["stage"], r["stage1"]), ("done", 2, ["arm-1", "mips-1"]))
+        # noch nicht behoben: in Stufe 1 dabei, hält Stufe 2 aber nicht auf
+        self.push("uclibc-ng", "Versuch", {"xtensa-1": {"fails": ["b"]}})
+        r = self.settle(3)
+        self.assertEqual((r["state"], r["stage1"]), ("done", ["arm-1", "mips-1", "xtensa-1"]))
+        self.push("uclibc-ng", "Fix", {})
+        r = self.settle(4)
+        self.assertIn("xtensa-1", r["stage1"])
+        self.assertTrue(r["targets"]["xtensa-1"]["fixed"])
+        self.push("uclibc-ng", "weiter", {})
+        self.assertNotIn("xtensa-1", self.settle(5)["stage1"])
+
+    def test_wackler_zaehlt_nicht_als_rot(self):
+        self.settle(1)
+        self.push("uclibc-ng", "wackelt", {"arm-1": {"fails": ["b"], "once": True}})
+        r = self.settle(2)
+        self.assertEqual((r["state"], r["stage"], r["hunts"]), ("done", 2, []))
+        e = r["targets"]["arm-1"]
+        self.assertEqual((e["status"], e["flaky"], e["fails"]), ("pass", ["b"], []))
+
+    def test_bau_kaputt_und_repariert(self):
+        self.settle(1)
+        bad = self.push("uclibc-ng", "baut nicht", {"mips-1": {"status": "build"}})
+        r = self.settle(2)
+        self.assertEqual(r["hunts"][0]["result"]["sha"], bad)
+        self.push("uclibc-ng", "baut wieder", {})
+        self.assertTrue(self.settle(3)["targets"]["mips-1"]["fixed"])
+
+    def test_neuer_push_loest_ab(self):
+        self.settle(1)
+        self.push("uclibc-ng", "langsam", {"*": {"sleep": 0.3}})
+        self.until(lambda: list(self.s.rounds.values())[-1]["stage"] == 2 and len(self.s.rounds) == 2)
+        self.s.cfg.max_cpus = 2                 # ab jetzt immer nur eines
+        self.push("uclibc-ng", "schnell", {})
+        r = self.settle(3)
+        old = list(self.s.rounds.values())[1]
+        self.assertEqual((old["state"], r["state"]), ("superseded", "done"))
+        self.assertLess(len(old["targets"]), len(TARGETS))
+        # Ist lange keine volle Runde fertig geworden, läuft die alte zu Ende
+        self.push("uclibc-ng", "langsam2", {"*": {"sleep": 0.1}})
+        self.until(lambda: len(self.s.rounds) == 4 and list(self.s.rounds.values())[3]["stage"] == 2)
+        self.s.set_meta("last_full", 0)
+        self.push("uclibc-ng", "dazwischen", {})
+        self.settle(5)
+        self.assertEqual(self.settle(4)["state"], "done")
+
+    def test_neustart_und_infrastruktur(self):
+        self.push("uclibc-ng", "langsam", {"arm-1": {"sleep": 1}, "mips-1": {"die": True}})
+        self.until(lambda: any(j["target"] == "arm-1" and j["pid"] for j in self.s.jobs("running")))
+        pid = next(j["pid"] for j in self.s.jobs("running") if j["target"] == "arm-1")
+        first, self.s = self.s, self.service()
+        self.s.children_of_first = first.children       # damit niemand sie einsammelt
+        r = self.settle(1)
+        arm = [j for j in self.s.jobs("done") if j["target"] == "arm-1"]
+        self.assertEqual([(j["pid"], j["attempt"]) for j in arm], [(pid, 0)])
+        self.assertEqual((r["targets"]["arm-1"]["status"], r["targets"]["mips-1"]["status"]), ("pass", "infra"))
+        self.assertEqual([j["attempt"] for j in self.s.jobs("done") if j["target"] == "mips-1"], [2])
+        self.assertEqual(r["state"], "done")
+
+    def test_von_hand_und_abbruch(self):
+        self.settle(1)
+        self.s.command({"what": "run", "uclibc": "master", "test": "master", "targets": ["sh-1"]})
+        r = self.settle(2)
+        self.assertEqual((list(r["targets"]), r["manual"], r["state"]), (["sh-1"], True, "done"))
+        self.push("uclibc-ng", "langsam", {"*": {"sleep": 30}})
+        self.until(lambda: len(self.s.jobs("running")) == 2 and len(self.s.rounds) == 3)
+        self.s.command({"what": "abort", "round": list(self.s.rounds)[-1]})
+        self.until(lambda: not self.s.jobs("running"))
+        self.assertEqual(self.settle(3)["state"], "aborted")
+        for _ in range(5):
+            self.s.tick()
+        self.assertEqual(len(self.s.rounds), 3)
+
+    def test_umgeschriebene_historie(self):
+        self.push("uclibc-ng", "eins", {})
+        self.settle(1)
+        d = self.base / "src/uclibc-ng"
+        git(d, "commit", "-q", "--amend", "-m", "eins, neu formuliert")
+        bad = self.push("uclibc-ng", "kaputt", {"arm-1": {"fails": ["b"]}})
+        self.push("uclibc-ng", "danach", {"arm-1": {"fails": ["b"]}})
+        self.assertEqual(self.settle(2)["hunts"][0]["result"]["sha"], bad)
+
+
+if __name__ == "__main__":
+    unittest.main()

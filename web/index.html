@@ -73,6 +73,7 @@ dialog button,#more { font:inherit; padding:4px 12px }
 <body><main>
 <header><h1>uClibc-ng CI</h1><span id="updated" class="muted">lädt …</span>
 <a class="muted" href="status.json">status.json</a></header>
+<p id="service" class="stale" style="margin:0"></p>
 <section id="round" aria-live="off"></section>
 <div class="cols"><section><h2 id="redhead">Aktuell rot</h2><ul id="red"></ul></section>
 <section><h2>Zuletzt fertig <span class="muted" style="font-weight:400">pass / fail / skip</span></h2><ul id="recent"></ul></section></div>
@@ -80,7 +81,7 @@ dialog button,#more { font:inherit; padding:4px 12px }
 <section><h2>Alle Targets</h2>
 <div class="controls"><input type="search" id="filter" placeholder="Target filtern" aria-label="Target filtern">
 <label><input type="checkbox" id="odd"> nur mit Rot in einer der Runden</label>
-<span class="muted">✓ grün · ✗ rot mit Zahl der Fehler · roter Grund = neu rot · ! Infrastruktur · ▶ läuft</span></div>
+<span class="muted">✓ grün · ✗ rot mit Zahl der Fehler · roter Grund = neu rot · ! Infrastruktur · ▶ läuft · ~ Wackler</span></div>
 <div class="wrap"><table id="grid"></table></div>
 <p style="margin:12px 0 0"><button id="more" hidden>Ältere Runden laden</button></p></section>
 <dialog id="detail"><div id="info"></div><pre id="log" tabindex="0"></pre>
@@ -153,7 +154,7 @@ function mark() {
 }
 // "seit abc123456 (30.12. 14:20), davor grün mit def…"
 function sinceText(g) {
-  const [d, t] = g.round.split("-"), at = `${d.slice(6)}.${d.slice(4, 6)}. ${t.slice(0, 2)}:${t.slice(2, 4)}`;
+  const at = when(Date.parse(g.round.replace(/(....)(..)(..)-(..)(..)(..)/, "$1-$2-$3T$4:$5:$6Z")) / 1000);   // UTC
   const u = (repo, sha) => el("a", {class:"mono", href:`https://github.com/lordrasmus/${repo}/commit/${sha}`}, sha.slice(0, 9));
   const diff = (repo, k) => !g.good || g.good[k] === g[k] ? null
     : el("a", {class:"mono", href:`https://github.com/lordrasmus/${repo}/compare/${g.good[k]}...${g[k]}`}, `${repo}: ${g.good[k].slice(0, 9)}…${g[k].slice(0, 9)}`);
@@ -161,6 +162,21 @@ function sinceText(g) {
   const diffs = [diff("uclibc-ng", "uclibc"), diff("uclibc-ng-test", "test")].filter(Boolean);
   return ["seit ", u("uclibc-ng", g.uclibc), ` (${at}), `,
     ...(diffs.length ? ["Änderungen: ", ...diffs.flatMap((x, i) => i ? [", ", x] : [x])] : ["davor mit denselben Commits grün, also vermutlich ein Wackler"])];
+}
+// Ergebnis oder Stand der Suche nach dem Commit
+function huntText(h) {
+  const r = h.result;
+  if (!r) return el("div", {class:"muted"}, h.state === "waiting" ? "Suche nach dem Commit wartet"
+    : `sucht den Commit: ${h.steps.length} Messungen${h.left ? `, noch ${h.left} in Frage` : ""}`);
+  if (r.kind !== "commit") return el("div", {class:"muted"}, "Commit nicht gefunden: " + r.text);
+  return el("div", {}, r.sure ? "durch " : "vermutlich durch ", el("a", {class:"mono", href:`https://github.com/lordrasmus/${r.repo}/commit/${r.sha}`},
+    r.sha.slice(0, 9)), " " + r.subject, r.sure ? null : el("span", {class:"muted"}, ` (${r.text})`));
+}
+// Die Suche zu einem roten Test steht in der Runde, in der er rot wurde
+function huntFor(e, name) {
+  const g = (e.red_since || []).find(g => g.names.includes(name));
+  const r = g && rounds().find(r => r.id === g.round);
+  return r && (r.hunts || []).find(h => h.names.includes(name));
 }
 function info(name, round, e) {
   const list = (title, items) => items && items.length
@@ -173,9 +189,13 @@ function info(name, round, e) {
       (e.counts ? ` (${e.counts[0]} pass, ${e.counts[1]} fail, ${e.counts[2]} skip${e.total > e.counts[0] + e.counts[1] + e.counts[2] ? `, ${e.total - e.counts[0] - e.counts[1] - e.counts[2]} ohne Ergebnis` : ""})` : "") +
       (e.seconds ? `, ${min(e.seconds)}` : "") + (open.running ? ": " + step(e) : "")),
     e.reason ? el("div", {class:"muted"}, e.reason) : null,
+    e.checking ? el("div", {class:"muted"}, "Das neue Rot wird gerade wiederholt.") : null,
+    list("Wackler, beim zweiten Mal grün", e.flaky),
+    e.devel_pack ? el("div", {class:"red"}, "Devel-Package: " + e.devel_pack) : null,
     commit("uclibc-ng", round.uclibc), commit("uclibc-ng-test", round.test),
     ...(e.red_since || []).map(g => el("div", {}, el("span", {class:"mono"}, g.names.slice(0, 40).join(", ") +
       (g.names.length > 40 ? ` und ${g.names.length - 40} weitere` : "")), " ", ...sinceText(g))),
+    ...[...new Set((e.red_since || []).flatMap(g => g.names.map(n => huntFor(e, n))))].filter(Boolean).map(huntText),
     e.red_since ? null : list("Alle Fehler", e.fails)].filter(Boolean));
   $("log").hidden = !open.log;
   $("raw").hidden = !open.log;
@@ -193,32 +213,40 @@ function detail(name, round, e) {
 
 function draw() {
   const r = data.rounds[0], now = Date.now() / 1000, age = now - data.updated;
-  const stale = r && r.state === "running" && age > 180;
-  $("updated").textContent = stale ? `Keine Meldung seit ${min(age)}, der Lauf hängt vielleicht` : `Stand ${new Date(data.updated * 1000).toLocaleTimeString("de-DE")}` + (data.load != null ? `, Last ${data.load}` : "");
+  const stale = age > 180 && (data.service || r && r.state === "running");
+  const svc = data.service || {};
+  $("service").textContent = [svc.paused ? "Angehalten, es startet nichts Neues." : "", svc.error || ""].filter(Boolean).join(" ");
+  $("updated").textContent = stale ? `Keine Meldung seit ${min(age)}, der Dienst hängt vielleicht` : `Stand ${new Date(data.updated * 1000).toLocaleTimeString("de-DE")}` + (data.load != null ? `, Last ${data.load}` : "");
   $("updated").className = stale ? "stale" : "muted";
   if (!r) return;
   const all = Object.entries(r.targets), n = k => all.filter(([, e]) => kind(e) === k).length;
   const tiles = [["pass", "✓ grün", "--good"], ["red", "✗ rot", "--bad"], ["infra", "! Infrastruktur", "--warn"],
     ["running", "▶ läuft", "--run"], ["queued", "wartet", "--line"]].filter(([k]) => n(k) || k === "pass" || k === "red");
   const sum = [0, 1, 2].map(i => all.reduce((a, [, e]) => a + (e.at && e.counts ? e.counts[i] : 0), 0).toLocaleString("de-DE"));
-  $("round").replaceChildren(
-    el("h2", {}, ({running:"Laufende Runde", done:"Letzte Runde", aborted:"Letzte Runde (abgebrochen)"})[r.state] +
+  $("round").replaceChildren(...[
+    el("h2", {}, ({running:"Laufende Runde", blocked:"Runde angehalten", done:"Letzte Runde", superseded:"Letzte Runde (abgelöst)",
+      aborted:"Letzte Runde (abgebrochen)"})[r.state] + (r.stage && !r.manual ? `, Stufe ${r.stage} von 2` : "") +
       `, ${when(r.started)}, ${min((r.finished || now) - r.started)}`),
+    r.state === "blocked" ? el("div", {class:"red"}, `Stufe 1 ist neu rot. Stufe 2 startet mit dem nächsten Push oder um ${when(r.blocked_until).slice(-5)}.`) : null,
     commit("uclibc-ng", r.uclibc), commit("uclibc-ng-test", r.test),
     el("div", {class:"tiles"}, ...tiles.map(([k, t]) => el("div", {class:"tile"}, el("b", {}, String(n(k))), t))),
     el("div", {class:"muted", style:"margin-bottom:8px"}, `Tests bisher: ${sum[0]} pass, ${sum[1]} fail, ${sum[2]} skip`),
     el("div", {class:"bar", "aria-hidden":"true"}, ...tiles.filter(([k]) => n(k)).map(([k, , c]) =>
-      el("i", {style:`flex:${n(k)};background:var(${c})`}))));
+      el("i", {style:`flex:${n(k)};background:var(${c})`}))),
+    ...data.rounds.slice(1).filter(o => o.state === "running").map(o => el("div", {class:"muted", style:"margin-top:8px"},
+      `Von der Runde ${when(o.started)} laufen noch ${Object.values(o.targets).filter(e => e.status === "running").length} Targets.`))].filter(Boolean));
 
   drawRed();
-  const run = all.filter(([, e]) => e.status === "running").sort((a, b) => a[1].since - b[1].since);
-  $("running").replaceChildren(...run.map(([t, e]) => el("li", {}, el("div", {class:"row"},
+  const run = data.rounds.flatMap(r => Object.entries(r.targets).filter(([, e]) => e.status === "running").map(([t, e]) => [t, e, r]))
+    .sort((a, b) => a[1].since - b[1].since);
+  $("running").replaceChildren(...run.map(([t, e, r]) => el("li", {}, el("div", {class:"row"},
       el("button", {class:"link", onclick:() => detail(t, r, e)}, t), el("span", {class:"muted"}, min(now - e.since))),
       el("div", {class:"mono muted step"}, step(e)),
       el("div", {class:"prog"}, e.phase === "qemu" && e.total ? el("i", {style:`width:${Math.min(100, 100 * e.done / e.total)}%`}) : null))),
     ...(run.length ? [] : [el("li", {class:"muted"}, "nichts")]));
-  const last = all.filter(([, e]) => e.at).sort((a, b) => b[1].at - a[1].at).slice(0, 8);
-  $("recent").replaceChildren(...last.map(([t, e]) => el("li", {class:"row " + kind(e)},
+  const last = data.rounds.flatMap(r => Object.entries(r.targets).filter(([, e]) => e.at).map(([t, e]) => [t, e, r]))
+    .sort((a, b) => b[1].at - a[1].at).slice(0, 8);
+  $("recent").replaceChildren(...last.map(([t, e, r]) => el("li", {class:"row " + kind(e)},
       el("span", {style:"display:flex;gap:6px"}, el("span", {class:"ic"}, icon(e)), el("button", {class:"link", onclick:() => detail(t, r, e)}, t)),
       el("span", {class:"muted"}, `${e.counts ? e.counts.join(" / ") + ", " : label(e) ? label(e) + ", " : ""}${when(e.at).slice(-5)}`))),
     ...(last.length ? [] : [el("li", {class:"muted"}, "nichts")]));
@@ -253,7 +281,8 @@ function drawRed() {
       el("div", {}, el("span", {class:"mono"}, n), news(g) ? el("span", {class:"badge"}, "neu") : null),
       ...g.slice(0, 8).map(x => el("div", {class:"muted"}, el("button", {class:"link", onclick:() => detail(x.t, x.r, x.e)}, x.t),
         x.fresh && news(g) < g.length ? " (neu)" : "", x.r === data.rounds[0] ? "" : `, Stand ${when(x.r.started)}`)),
-      g.length > 8 ? el("div", {class:"muted"}, `und ${g.length - 8} weitere`) : null)),
+      g.length > 8 ? el("div", {class:"muted"}, `und ${g.length - 8} weitere`) : null,
+      ...[...new Set(g.map(x => huntFor(x.e, x.e.status === "tests" ? n : x.e.status)))].filter(Boolean).map(huntText))),
     ...(list.length > 40 ? [el("li", {class:"muted"}, `und ${list.length - 40} weitere Tests`)] : []),
     ...(list.length ? [] : [el("li", {class:"muted"}, "nichts")]));
 }
@@ -308,9 +337,9 @@ function drawGrid(rounds) {
       const e = r.targets[t];
       if (!e) return el("td", {});
       return el("td", {}, el("button", {class:kind(e) + (isNew(e) ? " new" : ""), onclick:() => detail(t, r, e),
-        title:WORD[e.status] + (e.fails && e.fails.length ? ": " + e.fails.slice(0, 12).join(", ") : ""),
+        title:WORD[e.status] + (e.fails && e.fails.length ? ": " + e.fails.slice(0, 12).join(", ") : "") + (e.flaky ? ", Wackler: " + e.flaky.join(", ") : ""),
         "aria-label":`${t}: ${WORD[e.status]}${isNew(e) ? ", neu" : ""}`},
-        el("span", {class:"ic"}, icon(e)), " " + label(e)));
+        el("span", {class:"ic"}, icon(e)), " " + label(e) + (e.flaky ? "~" : "")));
     })))));
 }
 
