@@ -104,13 +104,21 @@ def plan(good, bad, seen, commits):
             inner = commits(repo, None, culprit)
             if not inner or not inner[1]:
                 break
-            if ask(*pair(inner[1][-1])) != "bad" or ask(*pair(inner[0])) != "good":
+            ends = ask(*pair(inner[1][-1])), ask(*pair(inner[0]))
+            if "skip" in ends:
+                note = "ein Merge, dessen Zweig allein nicht baut"
+                break
+            if ends != ("bad", "good"):
                 note = "erst durch den Merge, nicht durch einen einzelnen Commit des Zweigs"
                 break
             base, chain = inner
-        if ask(*pair(culprit), 1) != "bad":
+        again = ask(*pair(culprit), 1), ask(*pair(before), 1)
+        if "skip" in again:
+            return done("unknown", "die Kontrolle ließ sich nicht messen", repo=repo,
+                        suspects=[culprit])
+        if again[0] != "bad":
             return done("flaky", "bei der Kontrolle war derselbe Commit grün", repo=repo)
-        if ask(*pair(before), 1) != "good":
+        if again[1] != "good":
             return done("flaky", "bei der Kontrolle war auch der Commit davor rot", repo=repo)
         return done("commit", note, repo=repo, sha=culprit, before=before)
     except Need as e:

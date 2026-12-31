@@ -120,7 +120,8 @@ class Cache:
         fcntl.flock(f, fcntl.LOCK_EX)
         return f
 
-    def blob(self, repo, name):
+    def wanted(self, repo, name):
+        """(Commit des Repos, Blob-SHA der Datei) nach dem Stand der Runde."""
         if repo not in self.trees:
             head = github_json(f"repos/lordrasmus/{repo}/commits/main")["sha"]
             tree = github_json(f"repos/lordrasmus/{repo}/git/trees/{head}?recursive=1")
@@ -130,6 +131,10 @@ class Cache:
             raise InfraError(f"{repo} hat keine Datei {name}")
         want = tree[name]
         self.used[f"{repo}/{name}"] = want
+        return head, want
+
+    def blob(self, repo, name):
+        head, want = self.wanted(repo, name)
         # Je Fassung ein eigener Pfad: Runden mit verschiedenem Stand laufen
         # nebeneinander und dürfen sich die Datei nicht austauschen.
         dest = self.root / repo / want[:12] / name
@@ -157,14 +162,16 @@ class Cache:
         name = f"linux-{vers}.tar.xz"
         if vers == "kvx" or vers.startswith(("nds32-", "lm32-")):
             # nicht auf kernel.org, liegen als LFS-Dateien in toolchains
-            url = f"https://media.githubusercontent.com/media/lordrasmus/toolchains/main/{name}"
+            head, want = self.wanted("toolchains", name)
+            url = f"https://media.githubusercontent.com/media/lordrasmus/toolchains/{head}/{name}"
+            name = f"{want[:12]}/{name}"
         else:
             url = f"https://cdn.kernel.org/pub/linux/kernel/{kdir}/{name}"
         dest = self.root / "kernel" / name
-        dest.parent.mkdir(exist_ok=True)
+        dest.parent.mkdir(parents=True, exist_ok=True)
         with self.lock("kernel/" + name):
             if not dest.exists():
-                part = dest.with_name(name + ".part")
+                part = dest.with_name(dest.name + ".part")
                 download(url, part)
                 part.rename(dest)
         return dest

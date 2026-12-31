@@ -6,6 +6,7 @@ Schritt von tick() ist eine Transaktion; geht dabei etwas schief, beendet sich
 der Dienst, und systemd startet ihn mit dem letzten gültigen Stand neu. Die
 laufenden Targets sind eigene Prozesse und überleben das.
 """
+import contextlib
 import fcntl
 import json
 import os
@@ -68,6 +69,18 @@ class Config:
         for k, v in kw.items():
             getattr(self, k)
             setattr(self, k, v)
+
+
+def descendants(pid):
+    kids = {}
+    for line in subprocess.run(["ps", "-eo", "pid=,ppid="], stdout=subprocess.PIPE,
+                               text=True).stdout.splitlines():
+        p, pp = map(int, line.split())
+        kids.setdefault(pp, []).append(p)
+    out = [pid]
+    for p in out:
+        out += kids.get(p, [])
+    return out[1:]
 
 
 def holder(out):
@@ -228,7 +241,10 @@ class Scheduler:
         for repo, sha in zip(REPOS, heads):
             self.fetch(repo, sha)
         last = self.newest()
-        paths = self.paths(last, heads) if last else None
+        try:
+            paths = self.paths(last, heads) if last else None
+        except OSError:
+            paths = None    # der letzte Stand ist nach einem Force-Push weg
         # Nur Workflows oder README geändert: nichts zu testen
         if paths and all(p.startswith((".github/", "README")) for p in paths):
             with self.db:
@@ -484,11 +500,10 @@ class Scheduler:
     def kill(self, j, sig=signal.SIGTERM):
         p = self.children.get(j["id"])
         pid = p.pid if p else holder(j["out"])
-        try:
-            if pid:
-                os.kill(pid, sig)   # SIGTERM: räumt seinen Prozessbaum selbst ab
-        except ProcessLookupError:
-            pass
+        # Bei SIGTERM räumt run_target seinen Prozessbaum selbst ab
+        for pid in ([pid] + (descendants(pid) if sig == signal.SIGKILL else []) if pid else []):
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(pid, sig)
 
     def reap(self):
         for j in self.jobs("running"):
@@ -518,7 +533,7 @@ class Scheduler:
                             (time.time(), j["id"]))
             return
         if result["status"] == "infra" and j["attempt"] + 1 < self.cfg.attempts \
-                and not (j["kind"] == "round" and r.get("superseded")):
+                and not (j["kind"] != "hunt" and r.get("superseded")):
             self.db.execute("UPDATE jobs SET state = 'queued', attempt = attempt + 1, not_before = ? "
                             "WHERE id = ?", (time.time() + self.cfg.attempt_delay, j["id"]))
             if j["kind"] == "round":
@@ -580,7 +595,8 @@ class Scheduler:
 
     def confirm_result(self, r, target, spec, result):
         e, status = r["targets"][target], result["status"]
-        if status in ("infra", "build", "rootfs", "absent"):
+        if r.get("superseded") or status in ("infra", "build", "rootfs", "absent") \
+                or e["status"] == "tests" and status == "suite":
             self.unchecked(e)               # sagt nichts, die nächste Runde klärt es
             self.save(r)
             return
@@ -594,8 +610,9 @@ class Scheduler:
             return
         e.pop("checking", None)
         if e["status"] == "tests" and status in ("pass", "tests"):
-            bad = {base_name(n) for n, t in result["tests"].items() if t[0] == "FAIL"}
-            flaky = [n for n in e["new"] if base_name(n) not in bad]
+            good, bad = ({base_name(n) for n, t in result["tests"].items() if t[0] == s}
+                         for s in ("PASS", "FAIL"))
+            flaky = [n for n in e["new"] if base_name(n) in good - bad]
             # Allein grün, aber beim letzten Mal war es genauso: dann ist es
             # kein Zufall, sondern der Test scheitert nur im vollen Lauf.
             again = set(self.last(r, target).get("flaky", []))
@@ -694,7 +711,8 @@ class Scheduler:
             return cache[args]
         for name in sorted({base_name(n) for n in h["names"]}):
             seen = {(s["uclibc"], s["test"], s["nr"]): "skip" if s["got"] == "skip" else
-                    "bad" if name in s["bad"] else "good" for s in h["steps"]}
+                    "bad" if name in s["bad"] else "good" for s in h["steps"]
+                    if name in s.get("only", [name])}
             try:
                 what = hunt.plan(tuple(h["good"]), tuple(h["bad"]), seen, commits)
             except OSError as e:
@@ -752,6 +770,8 @@ class Scheduler:
             got = "skip"
         h.pop("asked", None)
         step = {"uclibc": spec["uclibc"], "test": spec["test"], "nr": spec["nr"], "got": got, "bad": bad}
+        if "only" in spec:
+            step["only"] = spec["only"]
         if absent:
             step["absent"] = absent
         h["steps"].append(step)

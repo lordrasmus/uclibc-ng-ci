@@ -1,5 +1,6 @@
 import contextlib
 import fcntl
+import signal
 import io
 import json
 import os
@@ -286,6 +287,23 @@ class SchedulerTest(unittest.TestCase):
             f.write("12")
             f.flush()
             self.assertEqual(holder(self.base), 12)
+
+    def test_sigkill_nimmt_die_kinder_mit(self):
+        p = subprocess.Popen(["sh", "-c", "sleep 60 & echo $!; wait"], stdout=subprocess.PIPE, text=True)
+        kid = int(p.stdout.readline())
+        self.s.children[1] = p
+        self.s.kill({"id": 1, "out": str(self.base)}, signal.SIGKILL)
+        p.wait()
+        p.stdout.close()
+        self.until(lambda: not Path(f"/proc/{kid}").exists()
+                   or ") Z " in Path(f"/proc/{kid}/stat").read_text())
+
+    def test_force_push_laesst_letzten_stand_verschwinden(self):
+        self.settle(1)
+        r = list(self.s.rounds.values())[0]
+        r["uclibc"]["sha"] = "0" * 40
+        self.push("uclibc-ng", "neu", {})
+        self.assertEqual(self.settle(2)["state"], "done")
 
 if __name__ == "__main__":
     unittest.main()
