@@ -5,14 +5,13 @@ der Runde daneben in .seq. Hochgeladen wird nur, wenn uClibc-ng, Config, Toolcha
 oder Kernel-Image neu sind, nicht für jede Änderung an den Tests: in .sent steht
 der Stand, der auf dem Server liegt. Was liegen bleibt, holt der nächste Durchgang nach.
 
-Das Rootfs daraus liegt für die Webseite noch einmal einzeln auf dem Server. Es
-hat nur ein paar MB und die Tests stecken darin, deshalb kommt es nach jeder
-Runde neu: in .rootfs steht die Startzeit der Runde, aus der es stammt.
+Das Rootfs (boot_name) liegt für die Webseite noch einmal einzeln auf dem Server.
+Es hat nur ein paar MB und die Tests stecken darin, deshalb kommt es nach jeder
+Runde neu: in .boot steht die Startzeit der Runde, aus der es stammt.
 """
 import os
 import subprocess
 import sys
-import tarfile
 import time
 from pathlib import Path
 
@@ -20,10 +19,19 @@ UPLOAD = [sys.executable, str(Path(__file__).resolve().parent / "tools/upload.py
 RETRY = 3600
 
 
+def boot_name(target, c):
+    """Das Rootfs so, wie das Target es braucht: als Platte, als initrd oder schon
+    im Kernel-Image. Dieselbe Regel steht in web/index.html."""
+    if "rootfs.ext2" in c["qemu_cmd"]:
+        return f"rootfs-{target}.ext2.xz"
+    if "rootfs.img" in c["qemu_cmd"]:
+        return f"rootfs-{target}.img.xz"
+    return f"kernel-{target}.img.xz"
+
+
 class Packs:
     def __init__(self, base, key=None, command=UPLOAD):
         self.dir, self.log = base / "devel_packs", base / "state/packs.log"
-        self.rootfs = base / "state/rootfs.img.xz"      # das gerade hochgeladen wird
         self.key, self.command = key, command
         self.proc = self.current = None
         self.last = 0
@@ -37,7 +45,7 @@ class Packs:
     def pending(self, rounds, targets):
         """(Name, Argumente für upload.py, Merkdatei, Stand) des nächsten, das auf
         dem Server veraltet ist."""
-        for t in targets:
+        for t, c in targets.items():
             pack = self.dir / f"devel_pack_{t}.tar"
             try:
                 seq = (self.dir / (pack.name + ".seq")).read_text()
@@ -45,26 +53,14 @@ class Packs:
             except (OSError, KeyError):
                 continue
             state = " ".join([sha, *inputs.get(t, {}).values()])
-            rootfs = f"rootfs-{t}.img.xz"
-            for name, args, mark, want in (
-                    (rootfs, [self.rootfs, "ci", rootfs], ".rootfs", seq),
-                    (pack.name, [pack], ".sent", state)):
+            boot = self.dir / boot_name(t, c)
+            for file, args, mark, want in (
+                    (boot, ["ci", boot.name], ".boot", seq), (pack, [], ".sent", state)):
                 mark = self.dir / (pack.name + mark)
-                if not pack.exists() or mark.exists() and mark.read_text() == want:
-                    self.failed.pop(name, None)
-                elif time.monotonic() >= self.failed.get(name, 0):
-                    if name != rootfs or self.unpack(pack, name):
-                        return name, args, mark, want
-
-    def unpack(self, pack, name):
-        try:
-            with tarfile.open(pack) as tar:
-                data = tar.extractfile(f"{pack.stem}/files/rootfs.img.xz").read()
-            self.rootfs.write_bytes(data)
-            return True
-        except (OSError, KeyError, tarfile.TarError) as e:
-            self.failed[name] = time.monotonic() + RETRY
-            print("Rootfs nicht lesbar:", pack.name, e, flush=True)
+                if not file.exists() or mark.exists() and mark.read_text() == want:
+                    self.failed.pop(file.name, None)
+                elif time.monotonic() >= self.failed.get(file.name, 0):
+                    return file.name, [file, *args], mark, want
 
     def tick(self, rounds, targets):
         """rounds: Scheduler.pack_keys"""

@@ -28,6 +28,7 @@ from pathlib import Path
 import yaml
 
 from ci_state import active_tests
+from packs import boot_name
 
 ROOT = Path(__file__).resolve().parent
 SIBLINGS = ROOT.parent
@@ -304,6 +305,7 @@ def run(args, target, out, result):
     env["PATH"] = f"{src}/{target['toolchain']}/usr/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
     env["JOBS"] = str(args.jobs)
     env["ONLY_TESTS"] = args.only
+    env["CI_STEPS"] = str(ROOT / "steps")
     for key, var in (("toolchain", "CONFIG_TOOLCHAIN"), ("gcc_prefix", "CONFIG_GCC_PREFIX"),
                      ("kernel_vers", "CONFIG_KERNEL_VERS"), ("kernel_dir", "CONFIG_KERNEL_DIR"),
                      ("kernel_arch", "CONFIG_KERNEL_ARCH"), ("config_file", "CONFIG_FILE"),
@@ -357,12 +359,32 @@ def run(args, target, out, result):
             env.update(DOWNLOAD_TOOLCHAIN=str(tc), DOWNLOAD_BUSYBOX=str(busybox),
                        DOWNLOAD_KERNEL=str(kernel_src))
             try:
-                result["devel_pack"] = devel_pack(args, out, result, r)
+                name = boot_file(target, result["target"], out, r)
+                place_images()
+                result["devel_pack"] = devel_pack(args, out, result, r, name)
             except OSError as e:
                 result["devel_pack"] = str(e)
 
 
-def devel_pack(args, out, result, r):
+def boot_file(target, name, out, r):
+    """Womit man das Target selbst startet, für die Webseite. Die Tests haben auf
+    die Platte geschrieben, sie entsteht deshalb neu."""
+    (out / "pack").mkdir(exist_ok=True)
+    name = boot_name(name, target)
+    if name.startswith("kernel-"):
+        make, file = embed_command(target), "kernel.img"
+    elif name.endswith(".ext2.xz"):
+        make, file = ["bash", str(ROOT / "steps/ext2.sh")], "rootfs.ext2"
+    else:
+        shutil.copyfile(out / "src/rootfs.img.xz", out / "pack" / name)
+        return name
+    script = 'to=$1 file=$2; shift 2; "$@" && nice -n 19 xz -T4 -c "$file" > "$to"'
+    if r.step("boot_file", ["bash", "-c", script, "-", str(out / "pack" / name), file, *make], 1800):
+        (out / "pack" / name).unlink(missing_ok=True)
+    return name
+
+
+def devel_pack(args, out, result, r, boot):
     """Packt das Devel-Package. Ein Fehler hier ändert am Testergebnis nichts."""
     if r.step("devel_pack", ["bash", str(ROOT / "steps/devel_pack.sh"), result["target"],
                              str(out / "pack")], 3600):
@@ -381,6 +403,9 @@ def devel_pack(args, out, result, r):
         else:
             shutil.move(out / "pack" / name, args.devel_packs / (name + ".part"))
             os.replace(args.devel_packs / (name + ".part"), args.devel_packs / name)
+            if (out / "pack" / boot).exists():
+                shutil.move(out / "pack" / boot, args.devel_packs / (boot + ".part"))
+                os.replace(args.devel_packs / (boot + ".part"), args.devel_packs / boot)
             f.truncate(0)
             f.write(str(args.devel_seq))
             said = "ok"
@@ -388,14 +413,18 @@ def devel_pack(args, out, result, r):
     return said
 
 
-def embed_rootfs(target, r):
-    """Maschinen ohne -initrd: Rootfs in den Platzhalter im Kernel-Image."""
+def embed_command(target):
     hack = [sys.executable, str(ROOT / "tools/xtensa-cpio-hack.py")]
     if "leon3" in target["qemu_cmd"]:
         hack += ["16777216", "rootfs.img.xz"]
+    return hack
+
+
+def embed_rootfs(target, r):
+    """Maschinen ohne -initrd: Rootfs in den Platzhalter im Kernel-Image."""
     if target.get("qemu_kernel") and ("leon3" in target["qemu_cmd"]
                                       or target["kernel_arch"] in ("xtensa", "kvx", "csky")):
-        if r.step("cpio", hack, 300):
+        if r.step("cpio", embed_command(target), 300):
             raise Red("rootfs", "Rootfs passt nicht ins Kernel-Image, siehe cpio.log")
 
 

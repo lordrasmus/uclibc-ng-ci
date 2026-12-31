@@ -260,7 +260,7 @@ hppa-no-gcc-13-kernel-6.1.53-static-elf:
   kernel_arch: parisc
   config_file: config.hppa
   qemu_kernel: kernel-hppa.img
-  qemu_cmd: qemu-system-hppa -kernel  kernel.img -initrd rootfs.img -nographic
+  qemu_cmd: qemu-system-hppa -kernel  kernel.img -initrd rootfs.img.xz -nographic
 
 hppa-npt-gcc-13-kernel-6.1.53-shared-elf:
   toolchain: toolchain-hppa-gcc-13.5.0-npt-shared
@@ -290,7 +290,7 @@ i686-npt-gcc-13-kernel-4.19.56-shared-elf:
   kernel_arch: x86
   config_file: config.x86
   qemu_kernel: kernel-x86.img
-  qemu_cmd: qemu-system-i386 -machine accel=kvm:tcg -m 1G -smp 4 -append "console=ttyS0" -nographic  -kernel kernel.img -initrd rootfs.img
+  qemu_cmd: qemu-system-i386 -machine accel=kvm:tcg -m 1G -smp 4 -append "console=ttyS0" -nographic  -kernel kernel.img -initrd rootfs.img.xz
 
 i686-npt-gcc-13-kernel-6.18.33-shared-elf:
   toolchain: toolchain-i686-gcc-13.2.0-npt-shared
@@ -300,7 +300,7 @@ i686-npt-gcc-13-kernel-6.18.33-shared-elf:
   kernel_arch: x86
   config_file: config.x86-time64
   qemu_kernel: kernel-i386-6.18.33.img
-  qemu_cmd: qemu-system-i386 -machine accel=kvm:tcg -m 1G -smp 4 -append "console=ttyS0" -nographic  -kernel kernel.img -initrd rootfs.img
+  qemu_cmd: qemu-system-i386 -machine accel=kvm:tcg -m 1G -smp 4 -append "console=ttyS0" -nographic  -kernel kernel.img -initrd rootfs.img.xz
 
 i686-npt-gcc-15-kernel-6.18.33-openadk-shared-elf:
   toolchain: toolchain-i686-gcc-15.2.0-npt-shared
@@ -522,7 +522,7 @@ mips32-be-npt-gcc-15-kernel-6.1.60-shared-elf:
   kernel_arch: mips
   config_file: config.mips_shared_be
   qemu_kernel: kernel-mips32.img
-  qemu_cmd: qemu-system-mips -M malta -nographic -kernel kernel.img -initrd rootfs.img
+  qemu_cmd: qemu-system-mips -M malta -nographic -kernel kernel.img -initrd rootfs.img.xz
 
 mips32-le-npt-gcc-13-kernel-4.19.56-shared-elf:
   toolchain: toolchain-mipsel-mips32-gcc-13.2.0-npt-shared-hard
@@ -532,7 +532,7 @@ mips32-le-npt-gcc-13-kernel-4.19.56-shared-elf:
   kernel_arch: mips
   config_file: config.mips_shared
   qemu_kernel: kernel-mips32el.img
-  qemu_cmd: qemu-system-mipsel -M malta -nographic -kernel kernel.img -initrd rootfs.img
+  qemu_cmd: qemu-system-mipsel -M malta -nographic -kernel kernel.img -initrd rootfs.img.xz
 
 mips32-le-npt-gcc-13-kernel-6.1.60-shared-elf:
   toolchain: toolchain-mipsel-mips32-gcc-13.2.0-npt-shared-hard
@@ -542,7 +542,7 @@ mips32-le-npt-gcc-13-kernel-6.1.60-shared-elf:
   kernel_arch: mips
   config_file: config.mips_shared
   qemu_kernel: kernel-mips32el.img
-  qemu_cmd: qemu-system-mipsel -M malta -nographic -kernel kernel.img -initrd rootfs.img
+  qemu_cmd: qemu-system-mipsel -M malta -nographic -kernel kernel.img -initrd rootfs.img.xz
 
 # Release 6 of the MIPS ISA, which is not an increment but a break: lwl/lwr,
 # swl/swr, movn/movz, the branch-likely forms and the old mult/div encodings
@@ -565,7 +565,7 @@ mips32r6-le-npt-gcc-15-kernel-6.18.37-shared-elf:
   kernel_arch: mips
   config_file: config.mips32r6
   qemu_kernel: kernel-mips32r6el.img
-  qemu_cmd: qemu-system-mipsel -M malta -cpu mips32r6-generic -nographic -kernel kernel.img -initrd rootfs.img
+  qemu_cmd: qemu-system-mipsel -M malta -cpu mips32r6-generic -nographic -kernel kernel.img -initrd rootfs.img.xz
 
 mips64-be-n32-lt-gcc-13-kernel-4.19.56-shared-elf:
   toolchain: toolchain-mips64-gcc-13.2.0-npt-shared-n32
@@ -575,7 +575,7 @@ mips64-be-n32-lt-gcc-13-kernel-4.19.56-shared-elf:
   kernel_arch: mips
   config_file: config.mips64-n32
   qemu_kernel: kernel-mips64-n32.img
-  qemu_cmd: qemu-system-mips64 -kernel kernel.img -initrd rootfs.img -append "console=ttyS0" -m 512M -nographic
+  qemu_cmd: qemu-system-mips64 -kernel kernel.img -initrd rootfs.img.xz -append "console=ttyS0" -m 512M -nographic
 
 mips64-be-n32-lt-gcc-13-kernel-6.1.60-shared-elf:
   toolchain: toolchain-mips64-gcc-13.2.0-npt-shared-n32
@@ -585,7 +585,7 @@ mips64-be-n32-lt-gcc-13-kernel-6.1.60-shared-elf:
   kernel_arch: mips
   config_file: config.mips64-n32
   qemu_kernel: kernel-mips64-n32.img
-  qemu_cmd: qemu-system-mips64 -kernel kernel.img -initrd rootfs.img -append "console=ttyS0" -m 512M -nographic
+  qemu_cmd: qemu-system-mips64 -kernel kernel.img -initrd rootfs.img.xz -append "console=ttyS0" -m 512M -nographic
 
 mips64-be-n64-npt-gcc-13-kernel-6.1.60-shared-elf:
   toolchain: toolchain-mips64-gcc-13.2.0-npt-shared-n64
@@ -595,7 +595,7 @@ mips64-be-n64-npt-gcc-13-kernel-6.1.60-shared-elf:
   kernel_arch: mips
   config_file: config.mips64-n64
   qemu_kernel: kernel-mips64-n32.img
-  qemu_cmd: qemu-system-mips64 -kernel kernel.img -initrd rootfs.img -append "console=ttyS0" -m 512M -nographic
+  qemu_cmd: qemu-system-mips64 -kernel kernel.img -initrd rootfs.img.xz -append "console=ttyS0" -m 512M -nographic
 
 mips64-le-n32-lt-gcc-13-kernel-4.19.56-shared-elf:
   toolchain: toolchain-mips64el-gcc-13.2.0-npt-shared-n32
@@ -605,7 +605,7 @@ mips64-le-n32-lt-gcc-13-kernel-4.19.56-shared-elf:
   kernel_arch: mips
   config_file: config.mips64le-n32
   qemu_kernel: kernel-mips64le-n32.img
-  qemu_cmd: qemu-system-mips64el -kernel kernel.img -initrd rootfs.img -append "console=ttyS0" -m 512M -nographic
+  qemu_cmd: qemu-system-mips64el -kernel kernel.img -initrd rootfs.img.xz -append "console=ttyS0" -m 512M -nographic
 
 mips64-le-n32-lt-gcc-13-kernel-6.1.60-shared-elf:
   toolchain: toolchain-mips64el-gcc-13.2.0-npt-shared-n32
@@ -615,7 +615,7 @@ mips64-le-n32-lt-gcc-13-kernel-6.1.60-shared-elf:
   kernel_arch: mips
   config_file: config.mips64le-n32
   qemu_kernel: kernel-mips64le-n32.img
-  qemu_cmd: qemu-system-mips64el -kernel kernel.img -initrd rootfs.img -append "console=ttyS0" -m 512M -nographic
+  qemu_cmd: qemu-system-mips64el -kernel kernel.img -initrd rootfs.img.xz -append "console=ttyS0" -m 512M -nographic
 
 mips64-le-n64-npt-gcc-13-kernel-6.1.60-shared-elf:
   toolchain: toolchain-mips64el-gcc-13.2.0-npt-shared-n64
@@ -625,7 +625,7 @@ mips64-le-n64-npt-gcc-13-kernel-6.1.60-shared-elf:
   kernel_arch: mips
   config_file: config.mips64le-n64
   qemu_kernel: kernel-mips64le-n32.img
-  qemu_cmd: qemu-system-mips64el -kernel kernel.img -initrd rootfs.img -append "console=ttyS0" -m 512M -nographic
+  qemu_cmd: qemu-system-mips64el -kernel kernel.img -initrd rootfs.img.xz -append "console=ttyS0" -m 512M -nographic
 
 nds32-le-npt-gcc-13-kernel-5.10.217-shared-elf:
   toolchain: toolchain-nds32le-gcc-13.2.0-npt-shared
@@ -747,7 +747,7 @@ riscv32-hf-npt-gcc-15-kernel-6.5.10-shared-elf:
   kernel_arch: riscv
   config_file: config.riscv32_shared
   qemu_kernel: kernel-riscv32.img
-  qemu_cmd: qemu-system-riscv32 -M virt -nographic -kernel kernel.img -initrd rootfs.img
+  qemu_cmd: qemu-system-riscv32 -M virt -nographic -kernel kernel.img -initrd rootfs.img.xz
 
 riscv32-no-gcc-10-kernel-5.1.21-static-elf:
   toolchain: toolchain-riscv32-rv32imac-gcc-10.5.0-no-static-nommu-flat
@@ -757,7 +757,7 @@ riscv32-no-gcc-10-kernel-5.1.21-static-elf:
   kernel_arch: riscv
   config_file: config.riscv32-elf
   qemu_kernel: kernel-riscv32.img
-  qemu_cmd: qemu-system-riscv32 -M virt -nographic -kernel kernel.img -initrd rootfs.img
+  qemu_cmd: qemu-system-riscv32 -M virt -nographic -kernel kernel.img -initrd rootfs.img.xz
 
 riscv32-no-gcc-10-kernel-6.5.10-static-elf:
   toolchain: toolchain-riscv32-rv32imac-gcc-10.5.0-no-static-nommu-flat
@@ -767,7 +767,7 @@ riscv32-no-gcc-10-kernel-6.5.10-static-elf:
   kernel_arch: riscv
   config_file: config.riscv32-elf
   qemu_kernel: kernel-riscv32.img
-  qemu_cmd: qemu-system-riscv32 -M virt -nographic -kernel kernel.img -initrd rootfs.img
+  qemu_cmd: qemu-system-riscv32 -M virt -nographic -kernel kernel.img -initrd rootfs.img.xz
 
 riscv32-no-gcc-10-kernel-6.5.10-static-nommu-flat:
   toolchain: toolchain-riscv32-rv32imac-gcc-10.5.0-no-static-nommu-flat
@@ -817,7 +817,7 @@ riscv32-npt-gcc-15-kernel-6.5.10-shared-elf-sfp:
   kernel_arch: riscv
   config_file: config.riscv32_shared
   qemu_kernel: kernel-riscv32.img
-  qemu_cmd: qemu-system-riscv32 -M virt -nographic -kernel kernel.img -initrd rootfs.img
+  qemu_cmd: qemu-system-riscv32 -M virt -nographic -kernel kernel.img -initrd rootfs.img.xz
 
 riscv32-npt-gcc-15-kernel-6.5.10-shared-elf:
   toolchain: toolchain-riscv32-rv32imac-gcc-15.3.0-npt-shared
@@ -827,7 +827,7 @@ riscv32-npt-gcc-15-kernel-6.5.10-shared-elf:
   kernel_arch: riscv
   config_file: config.riscv32_shared
   qemu_kernel: kernel-riscv32.img
-  qemu_cmd: qemu-system-riscv32 -M virt -nographic -kernel kernel.img -initrd rootfs.img
+  qemu_cmd: qemu-system-riscv32 -M virt -nographic -kernel kernel.img -initrd rootfs.img.xz
 
 # RV64IMAFDC, so the F and D extensions in hardware and the LP64D ABI. The
 # other eight riscv targets are soft float; this is the first with an FPU.

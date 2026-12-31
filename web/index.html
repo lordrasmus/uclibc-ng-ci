@@ -263,22 +263,29 @@ async function showTarget(name) {
   if (!c) return show(el("p", {}, "Dieses Target gibt es in targets.yml nicht mehr."));
   const kconf = c.qemu_kernel.replace(/\.img$/, ".config"), qemu = c.qemu_cmd.split(" ")[0];
   const last = rounds().slice(0, LOGS).find(r => r.targets[name] && r.targets[name].log), img = RAW + "uclibc-ng-qemu-imgs/main/";
+  // Das Rootfs, wie qemu es braucht: Platte, initrd oder schon im Kernel-Image.
+  // Dieselbe Regel wie boot_name in packs.py.
+  const given = (c.qemu_cmd.match(/rootfs\.(ext2|img\.xz|img)/) || [])[1], inKernel = !given;
+  const boot = inKernel ? `kernel-${name}.img` : `rootfs-${name}.${given}`;
+  const unpack = [qemu + ".xz", ...(given === "img.xz" ? [] : [boot + ".xz"])];
+  const cmd = c.qemu_cmd.replace(/\bkernel\.img\b/g, inKernel ? boot : c.qemu_kernel).replace(/\brootfs\.(ext2|img\.xz|img)/g, boot);
   const file = (url, text) => el("a", {class:"mono", href:url}, text);
   const text = (url, name) => el("button", {class:"link mono", onclick:ev => save(ev, url, name)}, name);
   const row = (k, ...v) => [el("dt", {}, k), el("dd", {}, ...v)];
   show(el("dl", {class:"files"},
       ...row("uClibc-ng .config", text(`${RAW}uclibc-ng-ci/master/configs/${c.config_file}`, c.config_file)),
       ...row("Toolchain", file(`${RAW}toolchains/main/${c.toolchain}.tar.xz`, c.toolchain + ".tar.xz")),
-      ...row("Kernel-Image", file(img + c.qemu_kernel, c.qemu_kernel)),
+      ...(inKernel ? row("Kernel mit Rootfs", file(boot + ".xz", boot + ".xz"))
+        : row("Kernel-Image", file(img + c.qemu_kernel, c.qemu_kernel))),
       ...row("Kernel .config", text(img + kconf, kconf)),
-      ...row("Rootfs", file(`rootfs-${name}.img.xz`, `rootfs-${name}.img.xz`), el("div", {class:"muted"}, "aus der letzten Runde, mit Testsuite")),
+      ...(inKernel ? [] : row("Rootfs", file(boot.replace(/(\.xz)?$/, ".xz"), boot.replace(/(\.xz)?$/, ".xz")))),
       ...row("qemu", file(`${img}qemu-bin/${qemu}.xz`, qemu + ".xz")),
       ...row("Letztes Log", last ? el("button", {class:"link", onclick:() => { d.close(); detail(name, last, last.targets[name]); }},
         `${when(last.started)}, ${WORD[last.targets[name].status]}`) : "keins"),
       ...row("Kernel", `${c.kernel_vers}, ARCH=${c.kernel_arch}`),
       ...row("gcc-Präfix", el("code", {}, c.gcc_prefix)),
-      ...row("qemu-Aufruf", el("pre", {}, c.qemu_cmd))),
-    el("p", {class:"muted"}, "Aktueller Stand der Repos. Eine ältere Runde kann mit anderen Fassungen gelaufen sein."));
+      ...row("Starten", el("pre", {}, `xz -d ${unpack.join(" ")}\nchmod +x ${qemu}\n./${cmd}`))),
+    el("p", {class:"muted"}, "Aktueller Stand der Repos, das Rootfs mit der Testsuite stammt aus der letzten Runde."));
 }
 
 const INPUT = {config:"Config", toolchain:"Toolchain", kernel:"Kernel-Image"};

@@ -1,6 +1,4 @@
-import io
 import sys
-import tarfile
 import tempfile
 import time
 import unittest
@@ -8,6 +6,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import packs
+
+
+C = {"qemu_cmd": "qemu -initrd rootfs.img.xz"}
 
 
 class PacksTest(unittest.TestCase):
@@ -22,11 +23,8 @@ class PacksTest(unittest.TestCase):
 
     def pack(self, target, seq):
         f = self.base / "devel_packs" / f"devel_pack_{target}.tar"
-        with tarfile.open(f, "w") as tar:
-            data = f"rootfs {target} {seq}".encode()
-            m = tarfile.TarInfo(f"devel_pack_{target}/files/rootfs.img.xz")
-            m.size = len(data)
-            tar.addfile(m, io.BytesIO(data))
+        f.write_text("x")
+        f.with_name(packs.boot_name(target, C)).write_text(f"rootfs {target} {seq}")
         f.with_name(f.name + ".seq").write_text(str(seq))
 
     def run_all(self, code="", want=("t1", "t2")):
@@ -39,7 +37,7 @@ class PacksTest(unittest.TestCase):
         end = time.time() + 20
         while time.time() < end:
             p.last = -100
-            p.tick(lambda: self.rounds, want)
+            p.tick(lambda: self.rounds, dict.fromkeys(want, C))
             if not p.proc:
                 break
             time.sleep(0.01)
@@ -73,7 +71,7 @@ class PacksTest(unittest.TestCase):
     def test_fehler_haelt_die_anderen_nicht_auf(self):
         self.pack("t1", 1)
         self.pack("t2", 1)
-        seen, p = self.run_all("sys.exit('t1' in sys.argv[1])")
+        seen, p = self.run_all("sys.exit('pack_t1' in sys.argv[1])")
         self.assertEqual(seen, ["t1k", "t2k"])
         self.assertEqual(list(p.failed), ["devel_pack_t1.tar"])
 
@@ -87,14 +85,19 @@ class PacksTest(unittest.TestCase):
         self.assertEqual(self.run_all()[0], [])
         self.assertEqual(self.rootfs, ["ci|rootfs-t1.img.xz|rootfs t1 2"])
         self.pack("t1", 3)
-        (self.base / "devel_packs/devel_pack_t1.tar").write_text("kaputt")
+        (self.base / "devel_packs/rootfs-t1.img.xz").unlink()
         seen, p = self.run_all()
-        self.assertEqual((seen, self.rootfs, list(p.failed)), (["t1k"], [], ["rootfs-t1.img.xz"]))
+        self.assertEqual((seen, self.rootfs, p.error), (["t1k"], [], None))
+
+    def test_boot_name(self):
+        for cmd, want in (("-initrd rootfs.img", "rootfs-t.img.xz"), ("-kernel kernel.img", "kernel-t.img.xz"),
+                          ("-drive if=ide,file=rootfs.ext2", "rootfs-t.ext2.xz")):
+            self.assertEqual(packs.boot_name("t", {"qemu_cmd": cmd}), want)
 
     def test_ohne_schluessel(self):
         self.pack("t1", 1)
         p = packs.Packs(self.base)
-        p.tick(lambda: self.rounds, ["t1"])
+        p.tick(lambda: self.rounds, {"t1": C})
         self.assertIsNone(p.proc)
 
 
