@@ -224,7 +224,13 @@ def parse_log(path):
                 order = line[4:].strip()
             m = re.search(r"\b(PASS|FAIL|SKIP) (\S+)\s*(.*)", line)
             if m:
-                tests[m[2]] = [m[1], m[3].strip()]
+                # Manche Tests gibt es in zwei Verzeichnissen (tst-join2, tst-tls1),
+                # das Log nennt nur den Namen: den zweiten nicht überschreiben lassen.
+                name, n = m[2], 1
+                while name in tests:
+                    n += 1
+                    name = f"{m[2]}#{n}"
+                tests[name] = [m[1], m[3].strip()]
     if panic:
         reason = "Kernel panic"
     elif initramfs:
@@ -401,4 +407,5 @@ def main():
     return code
 
 
-sys.exit(main())
+if __name__ == "__main__":
+    sys.exit(main())
