@@ -16,5 +16,4 @@ CI für uClibc-ng. Getestet wird immer ein festes Paar aus uClibc-ng und
 - Übersicht: <https://uclibc-ng.tangotanzen.de/ci/>, dieselben Daten für Skripte als
   `status.json` daneben (Aufbau in `ci_state.py`). Die Seite selbst ist `web/index.html`.
 - Tests der CI: `python3 -m unittest discover -s tests`
-- `targets.yml` und `configs/` kommen aus `.github` des Forks lordrasmus/uclibc-ng
-  (`tools/import_github.py`), solange die alte CI läuft.
+- Die Targets stehen in `targets.yml`, ihre uClibc-ng-Configs in `configs/`, Stufe 1 in `stages.yml`.

@@ -1,4 +1,4 @@
-# Erzeugt von tools/import_github.py aus uclibc-ng ba03e9c0a89f.
+# Alle Targets der CI. Name = Name des Devel-Packages, die Felder liest run_target.
 # Nicht von Hand ändern, solange .github im Fork die Quelle ist.
 
 # Big endian aarch64, which nothing else here covers: every other target of

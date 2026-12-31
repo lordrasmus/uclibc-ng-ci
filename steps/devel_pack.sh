@@ -9,7 +9,8 @@ mkdir -p "$name/files"
 tar -cf sysroot.tar sysroot
 nice -n 19 xz -e -9 sysroot.tar
 mv sysroot.tar.xz "$name/files/"
-cp rootfs.img* uclibc-ng-config "$DOWNLOAD_TOOLCHAIN" "$DOWNLOAD_BUSYBOX" "$DOWNLOAD_KERNEL" "$name/files/"
+# Nur gepackt, roh sind es bis zu 1,2 GB; uc_devel entpackt es selbst
+cp rootfs.img.xz uclibc-ng-config "$DOWNLOAD_TOOLCHAIN" "$DOWNLOAD_BUSYBOX" "$DOWNLOAD_KERNEL" "$name/files/"
 if [ -e kernel.img ] ; then cp kernel.img "$name/files/" ; fi
 if [ -e kernel.config ] ; then cp kernel.config "$name/files/" ; fi
 cp infos.json "$name"
