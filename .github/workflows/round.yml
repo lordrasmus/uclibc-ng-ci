@@ -1,0 +1,59 @@
+name: round
+run-name: "uclibc-ng ${{ inputs.uclibc }}, test ${{ inputs.test }}"
+
+# Nur von Hand bzw. per API. Der eine Runner nimmt einen Job an, die Targets
+# verteilt run_round selbst.
+on:
+  workflow_dispatch:
+    inputs:
+      uclibc:
+        description: uClibc-ng, SHA oder origin/<branch>
+        default: origin/master
+      test:
+        description: Testsuite, SHA oder origin/<branch>
+        default: origin/master
+      targets:
+        description: Targets mit Leerzeichen getrennt, leer = alle
+        default: ""
+      parallel:
+        default: "32"
+      max_load:
+        default: "75"
+
+permissions:
+  contents: read
+
+jobs:
+  round:
+    runs-on: [self-hosted, uclibc-ci]
+    timeout-minutes: 720
+    steps:
+      - uses: actions/checkout@v4
+      - name: Quellen holen
+        run: |
+          for r in uclibc-ng uclibc-ng-test; do
+            d=/home/runner/uclibc-ci/$r
+            [ -d "$d/.git" ] || git clone -q "https://github.com/lordrasmus/$r.git" "$d"
+            git -C "$d" fetch -q --prune origin
+          done
+      - name: Targets
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          UCLIBC: ${{ inputs.uclibc }}
+          TEST: ${{ inputs.test }}
+          TARGETS: ${{ inputs.targets }}
+          PARALLEL: ${{ inputs.parallel }}
+          MAX_LOAD: ${{ inputs.max_load }}
+        run: |
+          exec python3 run_round --uclibc "$UCLIBC" --test "$TEST" \
+            --uclibc-repo /home/runner/uclibc-ci/uclibc-ng \
+            --test-repo /home/runner/uclibc-ci/uclibc-ng-test \
+            --work /home/runner/uclibc-ci/work --cache /home/runner/uclibc-ci/cache \
+            --parallel "$PARALLEL" --max-load "$MAX_LOAD" \
+            --results "$RUNNER_TEMP/results.json" --summary "$GITHUB_STEP_SUMMARY" -- $TARGETS
+      - name: Ergebnisse
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: results
+          path: ${{ runner.temp }}/results.json

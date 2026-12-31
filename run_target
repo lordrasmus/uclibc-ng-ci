@@ -1,0 +1,404 @@
+#!/usr/bin/env python3
+"""Baut und testet ein CI-Target für ein festes Paar aus uClibc-ng und Testsuite.
+
+  run_target --list
+  run_target <target> --uclibc <sha|ref> --test <sha|ref> [--keep]
+
+Exit-Code: 0 grün, 1 rot (Bau oder Tests), 2 Infrastruktur (Download, Aufruf).
+Die 2 ist wichtig für das Bisect: sie sagt nichts über den Commit aus.
+
+Ergebnis in <work>/<target>/<uclibc>-<test>/: result.json, *.log, uclibc.config.
+Der Baubaum daneben (src/) wird gelöscht, außer mit --keep.
+"""
+import argparse
+import datetime
+import fcntl
+import hashlib
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import time
+import urllib.request
+from pathlib import Path
+
+import yaml
+
+ROOT = Path(__file__).resolve().parent
+SIBLINGS = ROOT.parent
+BUSYBOX = "busybox-1.36.1.tar.bz2"
+
+
+class InfraError(Exception):
+    pass
+
+
+class Red(Exception):
+    def __init__(self, status, reason):
+        super().__init__(reason)
+        self.status = status
+
+
+def git(repo, *args):
+    p = subprocess.run(["git", "-C", str(repo), *args], stdout=subprocess.PIPE,
+                       stderr=subprocess.PIPE, text=True)
+    if p.returncode:
+        raise InfraError(f"git {' '.join(args)} in {repo}: {p.stderr.strip()}")
+    return p.stdout.strip()
+
+
+def export(repo, sha, dest):
+    dest.mkdir(parents=True)
+    a = subprocess.Popen(["git", "-C", str(repo), "archive", sha], stdout=subprocess.PIPE)
+    t = subprocess.run(["tar", "-x", "-C", str(dest)], stdin=a.stdout)
+    a.stdout.close()
+    if a.wait() or t.returncode:
+        raise InfraError(f"git archive {sha} aus {repo} fehlgeschlagen")
+
+
+# ---------------------------------------------------------------- Downloads
+
+def token():
+    if "GITHUB_TOKEN" not in os.environ:
+        try:
+            p = subprocess.run(["gh", "auth", "token"], stdout=subprocess.PIPE,
+                               stderr=subprocess.DEVNULL, text=True)
+            os.environ["GITHUB_TOKEN"] = p.stdout.strip() if p.returncode == 0 else ""
+        except FileNotFoundError:
+            os.environ["GITHUB_TOKEN"] = ""
+    return os.environ["GITHUB_TOKEN"]
+
+
+def github_json(path):
+    req = urllib.request.Request("https://api.github.com/" + path)
+    if token():
+        req.add_header("Authorization", "Bearer " + token())
+    try:
+        with urllib.request.urlopen(req, timeout=60) as r:
+            return json.load(r)
+    except OSError as e:
+        raise InfraError(f"GitHub-API {path}: {e}")
+
+
+def blob_sha(path):
+    h = hashlib.sha1(f"blob {path.stat().st_size}\0".encode())
+    with open(path, "rb") as f:
+        while chunk := f.read(1 << 20):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def download(url, dest):
+    p = subprocess.run(["curl", "-sSfL", "--retry", "5", "--retry-delay", "10",
+                        "--retry-all-errors", "-o", str(dest), url])
+    if p.returncode:
+        dest.unlink(missing_ok=True)
+        raise InfraError(f"Download fehlgeschlagen: {url}")
+
+
+class Cache:
+    """Dateien aus toolchains und uclibc-ng-qemu-imgs, geprüft über die Git-Blob-SHA."""
+
+    def __init__(self, root, seeds):
+        self.root = root
+        self.seeds = seeds
+        self.trees = {}
+        self.used = {}
+        root.mkdir(parents=True, exist_ok=True)
+
+    def lock(self, name):
+        f = open(self.root / (name.replace("/", "_") + ".lock"), "w")
+        fcntl.flock(f, fcntl.LOCK_EX)
+        return f
+
+    def blob(self, repo, name):
+        if repo not in self.trees:
+            head = github_json(f"repos/lordrasmus/{repo}/commits/main")["sha"]
+            tree = github_json(f"repos/lordrasmus/{repo}/git/trees/{head}?recursive=1")
+            self.trees[repo] = head, {e["path"]: e["sha"] for e in tree["tree"]}
+        head, tree = self.trees[repo]
+        if name not in tree:
+            raise InfraError(f"{repo} hat keine Datei {name}")
+        want = tree[name]
+        self.used[f"{repo}/{name}"] = want
+        dest = self.root / repo / name
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        with self.lock(f"{repo}/{name}"):
+            for have in [dest] + [s / name for s in self.seeds.get(repo, [])]:
+                if have.is_file() and blob_sha(have) == want:
+                    if have != dest:
+                        shutil.copyfile(have, dest)
+                    return dest
+            part = dest.with_name(dest.name + ".part")
+            # Commit statt "main" in der URL: so kann kein veralteter
+            # Zwischenspeicher eine ältere Fassung liefern.
+            download(f"https://raw.githubusercontent.com/lordrasmus/{repo}/{head}/{name}", part)
+            got = blob_sha(part)
+            if got != want:
+                part.unlink()
+                raise InfraError(f"{repo}/{name}: Blob {got} statt {want}")
+            part.rename(dest)
+        return dest
+
+    def kernel(self, vers, kdir):
+        name = f"linux-{vers}.tar.xz"
+        if vers == "kvx" or vers.startswith(("nds32-", "lm32-")):
+            # nicht auf kernel.org, liegen als LFS-Dateien in toolchains
+            url = f"https://media.githubusercontent.com/media/lordrasmus/toolchains/main/{name}"
+        else:
+            url = f"https://cdn.kernel.org/pub/linux/kernel/{kdir}/{name}"
+        dest = self.root / "kernel" / name
+        dest.parent.mkdir(exist_ok=True)
+        with self.lock("kernel/" + name):
+            if not dest.exists():
+                part = dest.with_name(name + ".part")
+                download(url, part)
+                part.rename(dest)
+        return dest
+
+
+# ------------------------------------------------------------------- Ablauf
+
+def descendants(pid):
+    out = subprocess.run(["ps", "-eo", "pid=,ppid="], stdout=subprocess.PIPE, text=True).stdout
+    kids = {}
+    for line in out.splitlines():
+        p, pp = map(int, line.split())
+        kids.setdefault(pp, []).append(p)
+    todo, found = [pid], []
+    while todo:
+        new = kids.get(todo.pop(), [])
+        found += new
+        todo += new
+    return found
+
+
+class Run:
+    def __init__(self, out, src, env):
+        self.out, self.src, self.env = out, src, env
+        self.times = {}
+
+    def step(self, name, cmd, timeout):
+        """Führt einen Schritt aus, Ausgabe nach <name>.log. Liefert den Exit-Code."""
+        print(f"{time.strftime('%H:%M:%S')} {name} ...", flush=True)
+        start = time.monotonic()
+        with open(self.out / f"{name}.log", "ab") as log:
+            p = subprocess.Popen(cmd, cwd=self.src, env=self.env, stdin=subprocess.DEVNULL,
+                                 stdout=log, stderr=subprocess.STDOUT)
+            try:
+                rc = p.wait(timeout)
+            except BaseException as e:
+                # qemu läuft in einer eigenen Prozessgruppe, daher über den Baum
+                for pid in descendants(p.pid) + [p.pid]:
+                    try:
+                        os.kill(pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                p.wait()
+                if not isinstance(e, subprocess.TimeoutExpired):
+                    raise
+                log.write(f"\nrun_target: nach {timeout} s abgebrochen\n".encode())
+                rc = 124
+        self.times[name] = round(time.monotonic() - start)
+        return rc
+
+
+def parse_log(path):
+    """Wertet das Gast-Log aus, Regeln wie .github/tools/read_test_log.py."""
+    started = ended = panic = initramfs = False
+    tests, order = {}, None
+    text = path.read_bytes().decode(errors="replace") if path.exists() else ""
+    for line in text.splitlines():
+        panic |= "Kernel panic" in line
+        initramfs |= "Initramfs unpacking failed" in line
+        if "---- tests_start ----" in line:
+            started = True
+        elif "---- tests_end ----" in line:
+            ended = True
+            break
+        elif started:
+            if line.startswith("RUN "):
+                order = line[4:].strip()
+            m = re.search(r"\b(PASS|FAIL|SKIP) (\S+)\s*(.*)", line)
+            if m:
+                tests[m[2]] = [m[1], m[3].strip()]
+    if panic:
+        reason = "Kernel panic"
+    elif initramfs:
+        reason = "Initramfs nicht entpackt (mehr -m im qemu_cmd nötig)"
+    elif not started:
+        reason = "Gast hat die Tests nie erreicht"
+    elif not ended:
+        reason = f"Lauf abgebrochen, zuletzt gestartet: {order}"
+    elif not tests:
+        reason = "keine Testergebnisse"
+    else:
+        reason = None
+    return tests, reason
+
+
+def run(args, target, out, result):
+    src = out / "src"
+    cache = Cache(args.cache, {"toolchains": [SIBLINGS / "toolchains"]})
+    result["files"] = cache.used
+
+    tc = cache.blob("toolchains", target["toolchain"] + ".tar.xz")
+    busybox = cache.blob("toolchains", BUSYBOX)
+    kernel_img = target.get("qemu_kernel")
+    qemu = target["qemu_cmd"].split(" ", 1)[0]
+    if kernel_img:
+        images = {"kernel.img": kernel_img,
+                  "kernel.config": kernel_img.removesuffix(".img") + ".config"}
+        images = {k: cache.blob("uclibc-ng-qemu-imgs", v) for k, v in images.items()}
+        qemu_xz = cache.blob("uclibc-ng-qemu-imgs", f"qemu-bin/{qemu}.xz")
+    kernel_src = cache.kernel(target["kernel_vers"], target["kernel_dir"])
+
+    export(args.uclibc_repo, result["uclibc"], src)
+    export(args.test_repo, result["test"], src / "uclibc-ng-test")
+    for archive in (tc, kernel_src, busybox):
+        if subprocess.run(["tar", "-xaf", str(archive)], cwd=src).returncode:
+            raise InfraError(f"{archive} lässt sich nicht entpacken")
+    config = ROOT / "configs" / target["config_file"]
+    for dest in (src / ".config", src / "uclibc-ng-config", out / "uclibc.config"):
+        shutil.copyfile(config, dest)
+    if "DODEBUG=y" in config.read_text():
+        raise InfraError(f"{config}: DODEBUG muss aus sein")
+
+    env = {k: v for k, v in os.environ.items()
+           if k in ("HOME", "USER", "LOGNAME", "LANG", "TMPDIR")}
+    env["PATH"] = f"{src}/{target['toolchain']}/usr/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+    env["JOBS"] = str(args.jobs)
+    for key, var in (("toolchain", "CONFIG_TOOLCHAIN"), ("gcc_prefix", "CONFIG_GCC_PREFIX"),
+                     ("kernel_vers", "CONFIG_KERNEL_VERS"), ("kernel_dir", "CONFIG_KERNEL_DIR"),
+                     ("kernel_arch", "CONFIG_KERNEL_ARCH"), ("config_file", "CONFIG_FILE"),
+                     ("qemu_kernel", "CONFIG_QEMU_KERNEL"), ("qemu_cmd", "CONFIG_QEMU_CMD")):
+        env[var] = target.get(key, "")
+    minutes = int(target.get("qemu_max_minutes", 35))
+    env["CONFIG_QEMU_MAX_MINUTES"] = str(minutes)
+    r = Run(out, src, env)
+    result["seconds"] = r.times
+
+    tools = ROOT / "tools"
+    if r.step("infos", [str(tools / "build_infos.sh"), ".config", result["target"]], 60):
+        raise InfraError("build_infos.sh fehlgeschlagen, siehe infos.log")
+    shutil.move(src / "artifacts/infos.json", src / "infos.json")
+    infos = json.loads((src / "infos.json").read_text())
+    env.update({k: str(v) for k, v in infos.items()})
+
+    if r.step("build", ["bash", str(ROOT / "steps/build.sh")], 3600):
+        raise Red("build", "uClibc-ng baut nicht, siehe build.log")
+    if r.step("rootfs", ["bash", str(ROOT / "steps/rootfs.sh")], 3600):
+        raise Red("rootfs", "Testsuite, Busybox oder Rootfs bauen nicht, siehe rootfs.log")
+    if not kernel_img:
+        result["reason"] = "nur gebaut, kein qemu-Kernel"
+        return
+
+    for name, path in images.items():
+        shutil.copyfile(path, src / name)
+    (src / "qemu-bin").mkdir()
+    with open(src / "qemu-bin" / qemu, "wb") as f:
+        if subprocess.run(["xz", "-dc", str(qemu_xz)], stdout=f).returncode:
+            raise InfraError(f"{qemu_xz} lässt sich nicht entpacken")
+    (src / "qemu-bin" / qemu).chmod(0o755)
+
+    # Maschinen ohne -initrd: Rootfs in den Platzhalter im Kernel-Image
+    hack = [sys.executable, str(tools / "xtensa-cpio-hack.py")]
+    if "leon3" in target["qemu_cmd"]:
+        hack += ["16777216", "rootfs.img.xz"]
+    if "leon3" in target["qemu_cmd"] or target["kernel_arch"] in ("xtensa", "kvx", "csky"):
+        if r.step("cpio", hack, 300):
+            raise Red("rootfs", "Rootfs passt nicht ins Kernel-Image, siehe cpio.log")
+
+    r.step("qemu", [sys.executable, str(tools / "run_qemu.py")], (minutes + 10) * 60)
+    if (src / "log.txt").exists():
+        shutil.copyfile(src / "log.txt", out / "guest.log")
+    tests, reason = parse_log(out / "guest.log")
+    result["tests"] = tests
+    result["counts"] = {s: sum(t[0] == s for t in tests.values()) for s in ("PASS", "FAIL", "SKIP")}
+    if reason:
+        raise Red("suite", reason)
+    if result["counts"]["FAIL"]:
+        raise Red("tests", f"{result['counts']['FAIL']} Tests fehlgeschlagen")
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("target", nargs="?")
+    ap.add_argument("--list", action="store_true", help="alle Targets ausgeben")
+    ap.add_argument("--uclibc", default="origin/master")
+    ap.add_argument("--test", default="origin/master")
+    ap.add_argument("--uclibc-repo", type=Path, default=SIBLINGS / "uclibc-ng-github")
+    ap.add_argument("--test-repo", type=Path, default=SIBLINGS / "uclibc-ng-test")
+    ap.add_argument("--work", type=Path, default=ROOT / "work")
+    ap.add_argument("--cache", type=Path, default=ROOT / "cache")
+    ap.add_argument("--jobs", type=int, default=8)
+    ap.add_argument("--keep", action="store_true", help="Baubaum behalten")
+    args = ap.parse_args()
+
+    # Abbruch von außen: als Ausnahme durch step() laufen lassen, das räumt qemu ab
+    def stop(*_):
+        raise KeyboardInterrupt
+    signal.signal(signal.SIGTERM, stop)
+    targets = yaml.safe_load((ROOT / "targets.yml").read_text())
+    if args.list:
+        print("\n".join(targets))
+        return 0
+    if args.target not in targets:
+        ap.error("unbekanntes Target, siehe --list")
+    args.cache = args.cache.resolve()
+
+    try:
+        uclibc = git(args.uclibc_repo, "rev-parse", args.uclibc + "^{commit}")
+        test = git(args.test_repo, "rev-parse", args.test + "^{commit}")
+    except InfraError as e:
+        print(e, file=sys.stderr)
+        return 2
+    out = args.work.resolve() / args.target / f"{uclibc[:12]}-{test[:12]}"
+    out.mkdir(parents=True, exist_ok=True)
+    lock = open(out / ".lock", "w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        print(f"{out}: läuft schon", file=sys.stderr)
+        return 2
+    for old in out.iterdir():
+        if old.name == "src":
+            shutil.rmtree(old)
+        elif old.name != ".lock":
+            old.unlink()
+
+    result = {"target": args.target, "uclibc": uclibc, "test": test, "status": "pass",
+              "reason": None, "host": os.uname().nodename,
+              "started": datetime.datetime.now().astimezone().isoformat(timespec="seconds")}
+    start = time.monotonic()
+    code = 0
+    try:
+        run(args, targets[args.target], out, result)
+    except Red as e:
+        result.update(status=e.status, reason=str(e))
+        code = 1
+    except (InfraError, OSError) as e:
+        result.update(status="infra", reason=str(e))
+        code = 2
+    except KeyboardInterrupt:
+        shutil.rmtree(out / "src", ignore_errors=True)
+        return 2
+    result["total_seconds"] = round(time.monotonic() - start)
+    part = out / "result.json.part"
+    part.write_text(json.dumps(result, indent=1, ensure_ascii=False) + "\n")
+    part.rename(out / "result.json")
+    if not args.keep:
+        shutil.rmtree(out / "src", ignore_errors=True)
+    c = result.get("counts")
+    print(f"{result['status'].upper()} {args.target} in {result['total_seconds']} s"
+          + (f": {c['PASS']} pass, {c['FAIL']} fail, {c['SKIP']} skip" if c else "")
+          + (f" ({result['reason']})" if result["reason"] else ""))
+    print(out)
+    return code
+
+
+sys.exit(main())

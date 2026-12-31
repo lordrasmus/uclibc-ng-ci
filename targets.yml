@@ -1,0 +1,1090 @@
+# Erzeugt von tools/import_github.py aus uclibc-ng ba03e9c0a89f.
+# Nicht von Hand ändern, solange .github im Fork die Quelle ist.
+
+# Big endian aarch64, which nothing else here covers: every other target of
+# this arch family is little endian, so the byte order paths in the library
+# were never compiled, let alone run.
+#
+# It also carries UCLIBC_LIBM_ACCURATE. aarch64 is the only toolchain in the
+# matrix that sets __FP_FAST_FMA, and both libm variants use fma() as a
+# building block - accurate/ in six files - so this is the one place where
+# the accurate tier runs on a core that has the instruction instead of
+# falling back to the software fma in libm/s_fma.c.
+#
+# The kernel had to be built for it: arm64 picks its byte order through a
+# kconfig choice, so kernel-aarch64_be.img is kernel-aarch64.config with
+# CONFIG_CPU_LITTLE_ENDIAN turned off and CONFIG_CPU_BIG_ENDIAN turned on.
+aarch64-be-npt-gcc-15-kernel-6.5.10-shared-elf:
+  toolchain: toolchain-aarch64_be-cortex_a53-gcc-15.3.0-npt-shared
+  gcc_prefix: aarch64_be-openadk-linux-uclibc-
+  kernel_vers: 6.5.10
+  kernel_dir: v6.x
+  kernel_arch: arm64
+  config_file: config.aarch64_be
+  qemu_kernel: kernel-aarch64_be.img
+  qemu_cmd: qemu-system-aarch64 -nographic -machine virt,gic-version=max -m 512M -cpu max -smp 4  -kernel kernel.img -initrd rootfs.img.xz
+
+aarch64-le-npt-gcc-13-kernel-4.19.56-shared-elf:
+  toolchain: toolchain-aarch64-cortex_a53-gcc-13.2.0-npt-shared
+  gcc_prefix: aarch64-openadk-linux-uclibc-
+  kernel_vers: 4.19.56
+  kernel_dir: v4.x
+  kernel_arch: arm64
+  config_file: config.aarch64
+  qemu_kernel: kernel-aarch64.img
+  qemu_cmd: qemu-system-aarch64 -nographic -machine virt,gic-version=max -m 512M -cpu max -smp 4  -kernel kernel.img -initrd rootfs.img.xz
+
+alpha-no-gcc-11-kernel-4.19.56-static-elf:
+  toolchain: toolchain-alpha-gcc-11.4.0-no-static
+  gcc_prefix: alpha-openadk-linux-uclibc-
+  kernel_vers: 4.19.56
+  kernel_dir: v4.x
+  kernel_arch: alpha
+  config_file: config.alpha
+  qemu_kernel: kernel-alpha.img
+  qemu_cmd: qemu-system-alpha -nographic -m 512M -append console=ttyS0 -kernel kernel.img -initrd rootfs.img.xz
+
+alpha-npt-gcc-11-kernel-4.19.56-static-elf:
+  toolchain: toolchain-alpha-gcc-11.5.0-npt-static
+  gcc_prefix: alpha-openadk-linux-uclibc-
+  kernel_vers: 4.19.56
+  kernel_dir: v4.x
+  kernel_arch: alpha
+  config_file: config.alpha_npt
+  qemu_kernel: kernel-alpha.img
+  qemu_cmd: qemu-system-alpha -nographic -m 512M -append "console=ttyS0 root=/dev/sda rw" -kernel kernel.img -drive if=ide,format=raw,file=rootfs.ext2
+
+alpha-npt-gcc-11-kernel-6.5.10-shared-elf:
+  toolchain: toolchain-alpha-gcc-11.5.0-npt-shared
+  gcc_prefix: alpha-openadk-linux-uclibc-
+  kernel_vers: 6.5.10
+  kernel_dir: v6.x
+  kernel_arch: alpha
+  config_file: config.alpha_npt_shared
+  qemu_kernel: kernel-alpha.img
+  qemu_cmd: qemu-system-alpha -nographic -m 512M -append "console=ttyS0 root=/dev/sda rw" -kernel kernel.img -drive if=ide,format=raw,file=rootfs.ext2
+
+# -m 256M is what the kernel assumes (the device tree describes no
+# memory); with more, qemu places the initrd above it.
+arcv1-arc700-le-npt-gcc-12-kernel-4.19.56-shared-elf:
+  toolchain: toolchain-arc-arc700-gcc-12.5.0-npt-shared
+  gcc_prefix: arc-openadk-linux-uclibc-
+  kernel_vers: 4.19.56
+  kernel_dir: v4.x
+  kernel_arch: arc
+  config_file: config.arc
+  qemu_kernel: kernel-arc700.img
+  qemu_cmd: qemu-system-arc -M virt -cpu arc700 -m 256M -nographic -kernel kernel.img -initrd rootfs.img.xz
+
+# Das Rootfs ist eine ext2-Platte auf virtio-mmio; die Slots stehen im
+# eingebauten haps_hs-Geraetebaum, -append wird an dessen bootargs
+# (Konsole, print-fatal-signals) angehaengt. Das -m ist nicht optional:
+# haps_hs.dts meldet 1 GB Low-Mem, mit weniger vergibt der Kernel
+# Speicher ausserhalb des abgebildeten Bereichs und stirbt beim
+# Auspacken des Geraetebaums.
+arcv2-archs-le-npt-gcc-15-kernel-6.12.91-shared-elf-fpud:
+  toolchain: toolchain-arc-archs-gcc-15.3.0-npt-shared-fpud
+  gcc_prefix: arc-openadk-linux-uclibc-
+  kernel_vers: 6.12.91
+  kernel_dir: v6.x
+  kernel_arch: arc
+  config_file: config.arc
+  qemu_kernel: kernel-arc-archs.img
+  qemu_cmd: qemu-system-arc -M virt -cpu archs -m 1G -nographic -kernel kernel.img -drive if=none,id=hd,format=raw,file=rootfs.ext2 -device virtio-blk-device,drive=hd -append "root=/dev/vda rootfstype=ext2 rw"
+
+# Das Rootfs ist eine ext2-Platte auf virtio-mmio; die Slots stehen im
+# eingebauten haps_hs-Geraetebaum, -append wird an dessen bootargs
+# (Konsole, print-fatal-signals) angehaengt. Das -m ist nicht optional:
+# haps_hs.dts meldet 1 GB Low-Mem, mit weniger vergibt der Kernel
+# Speicher ausserhalb des abgebildeten Bereichs und stirbt beim
+# Auspacken des Geraetebaums.
+arcv2-archs-le-npt-gcc-15-kernel-6.12.91-shared-elf:
+  toolchain: toolchain-arc-archs-gcc-15.3.0-npt-shared
+  gcc_prefix: arc-openadk-linux-uclibc-
+  kernel_vers: 6.12.91
+  kernel_dir: v6.x
+  kernel_arch: arc
+  config_file: config.arc-time64
+  qemu_kernel: kernel-arc-archs.img
+  qemu_cmd: qemu-system-arc -M virt -cpu archs -m 1G -nographic -kernel kernel.img -drive if=none,id=hd,format=raw,file=rootfs.ext2 -device virtio-blk-device,drive=hd -append "root=/dev/vda rootfstype=ext2 rw"
+
+# cat linux-6.1.60/arch/arm/boot/zImage  linux-6.1.60/arch/arm/boot/dts/bcm2836-rpi-2-b.dtb > zImage
+arm-eabi-le-npt-gcc-9-kernel-4.19.56-shared-vdso-elf:
+  toolchain: toolchain-arm-cortex_a5-gcc-9.5.0-npt-shared-eabihf-hard-arm
+  gcc_prefix: arm-openadk-linux-uclibceabihf-
+  kernel_vers: 4.19.56
+  kernel_dir: v4.x
+  kernel_arch: arm
+  config_file: config.arm
+  qemu_kernel: kernel-arm-pi2b.img
+  qemu_cmd: qemu-system-arm -m 1G -M raspi2b -append 'root=/dev/mem serial=ttyAMA0'  -nographic -kernel kernel.img -initrd rootfs.img.xz
+
+# cat linux-6.1.60/arch/arm/boot/zImage  linux-6.1.60/arch/arm/boot/dts/bcm2836-rpi-2-b.dtb > zImage
+arm-eabi-le-npt-gcc-9-kernel-6.5.10-shared-vdso-elf:
+  toolchain: toolchain-arm-cortex_a5-gcc-9.5.0-npt-shared-eabihf-hard-arm
+  gcc_prefix: arm-openadk-linux-uclibceabihf-
+  kernel_vers: 6.5.10
+  kernel_dir: v6.x
+  kernel_arch: arm
+  config_file: config.arm-time64
+  qemu_kernel: kernel-arm-pi2b.img
+  qemu_cmd: qemu-system-arm -m 1G -M raspi2b -append 'root=/dev/mem serial=ttyAMA0'  -nographic -kernel kernel.img -initrd rootfs.img.xz
+
+# -m 64M: the rootfs is unpacked into tmpfs, which gets half of the
+# memory, and the test rootfs does not fit into half of the board's
+# 32 MiB.
+avr32-lt-gcc-4-kernel-4.4.302-shared-elf:
+  toolchain: toolchain-avr32-gcc-4.4.7-lt-shared
+  gcc_prefix: avr32-openadk-linux-uclibc-
+  kernel_vers: 4.4.302
+  kernel_dir: v4.x
+  kernel_arch: avr32
+  config_file: config.avr32
+  qemu_kernel: kernel-avr32.img
+  qemu_cmd: qemu-system-avr32 -M atngw100 -m 64M -nographic -kernel kernel.img -drive if=none,id=hd,format=raw,file=rootfs.ext2 -device virtio-blk-device,drive=hd -append "console=ttyS0 root=/dev/vda rootfstype=ext2 rw virtio_mmio.device=0x200@0xfc000000:32"
+
+bfin-no-gcc-13-kernel-4.9.156-static-nommu-flat:
+  toolchain: toolchain-bfin-bf512-gcc-13.2.0-lt-static-nommu-flat
+  gcc_prefix: bfin-openadk-uclinux-uclibc-
+  kernel_vers: 4.9.156
+  kernel_dir: v4.x
+  kernel_arch: blackfin
+  config_file: config.bfin2
+  qemu_kernel: kernel-bfin.img
+  qemu_cmd: qemu-system-bfin -M bf537-stamp -m 256M -nographic -kernel kernel.img -initrd rootfs.img.xz -append console=ttyBF0,57600
+
+c6x-c674x-lt-gcc-7-kernel-5.10.272-shared-dsbt:
+  toolchain: toolchain-c6x-c674x-gcc-7.5.0-lt-shared-nommu-dsbt
+  gcc_prefix: tic6x-openadk-uclinux-
+  kernel_vers: 5.10.272
+  kernel_dir: v5.x
+  kernel_arch: c6x
+  config_file: config.c6x
+  qemu_kernel: kernel-c6x.img
+  qemu_cmd: qemu-system-c6x -M dsk6455 -nographic -kernel kernel.img -initrd rootfs.img.xz -append 'console=ttyS0 lpj=500000'
+
+cris-no-gcc-10-kernel-4.9.156-shared-elf:
+  toolchain: toolchain-cris-crisv10-gcc-10.5.0-lt-shared
+  gcc_prefix: cris-openadk-linux-uclibc-
+  kernel_vers: 4.9.156
+  kernel_dir: v4.x
+  kernel_arch: cris
+  config_file: config.cris
+  qemu_kernel: kernel-cris.img
+  qemu_cmd: qemu-system-cris -M etrax100lx -nographic -kernel kernel.img -initrd rootfs.img.xz -append console=ttyS0
+
+cris-npt-gcc-10-kernel-4.9.156-static-elf:
+  toolchain: toolchain-cris-crisv10-gcc-10.5.0-npt-static
+  gcc_prefix: cris-openadk-linux-uclibc-
+  kernel_vers: 4.9.156
+  kernel_dir: v4.x
+  kernel_arch: cris
+  config_file: config.cris_npt
+  qemu_kernel: kernel-cris.img
+  qemu_cmd: qemu-system-cris -M etrax100lx -nographic -kernel kernel.img -drive if=none,id=hd,format=raw,file=rootfs.ext2 -device virtio-blk-device,drive=hd -append "console=ttyS0 root=/dev/vda rootfstype=ext2 rw virtio_mmio.device=0x200@0x3c000000:13"
+
+cris-v32-npt-gcc-10-kernel-4.9.156-static-elf:
+  toolchain: toolchain-crisv32-gcc-10.5.0-npt-static
+  gcc_prefix: crisv32-openadk-linux-uclibc-
+  kernel_vers: 4.9.156
+  kernel_dir: v4.x
+  kernel_arch: cris
+  config_file: config.cris_v32_npt
+  qemu_kernel: kernel-crisv32.img
+  qemu_cmd: qemu-system-cris -M axis-dev88 -m 128M -nographic -kernel kernel.img -drive if=none,id=hd,format=raw,file=rootfs.ext2 -device virtio-blk-device,drive=hd -append "console=ttyS0 root=/dev/vda rootfstype=ext2 rw virtio_mmio.device=0x200@0x3c000000:65"
+
+csky-le-npt-gcc-15-kernel-5.4.259-shared-elf-sfp:
+  toolchain: toolchain-csky-gcc-15.3.0-npt-shared-soft-sfp
+  gcc_prefix: csky-openadk-linux-uclibcabiv2-
+  kernel_vers: 5.4.259
+  kernel_dir: v5.x
+  kernel_arch: csky
+  config_file: config.csky
+  qemu_kernel: kernel-csky.img
+  qemu_cmd: qemu-system-cskyv2 -M virt -nographic -kernel kernel.img
+
+csky-le-npt-gcc-15-kernel-5.4.259-shared-elf:
+  toolchain: toolchain-csky-gcc-15.2.0-npt-shared-soft
+  gcc_prefix: csky-openadk-linux-uclibcabiv2-
+  kernel_vers: 5.4.259
+  kernel_dir: v5.x
+  kernel_arch: csky
+  config_file: config.csky
+  qemu_kernel: kernel-csky.img
+  qemu_cmd: qemu-system-cskyv2 -M virt -nographic -kernel kernel.img
+
+csky-le-npt-gcc-15-kernel-7.3-shared-elf:
+  toolchain: toolchain-csky-gcc-15.2.0-npt-shared-soft
+  gcc_prefix: csky-openadk-linux-uclibcabiv2-
+  kernel_vers: '7.3'
+  kernel_dir: v7.x
+  kernel_arch: csky
+  config_file: config.csky
+  qemu_kernel: kernel-csky-7.3.img
+  qemu_cmd: qemu-system-cskyv2 -M virt -nographic -kernel kernel.img
+
+frv-no-gcc-15-kernel-4.9.337-shared-nommu-elf:
+  toolchain: toolchain-frv-gcc-15.3.0-no-shared-nommu-fdpic
+  gcc_prefix: frv-openadk-linux-uclibc-
+  kernel_vers: 4.9.337
+  kernel_dir: v4.x
+  kernel_arch: frv
+  config_file: config.frv
+  qemu_kernel: kernel-frv.img
+  qemu_cmd: qemu-system-frv -M mb93091 -nographic -kernel kernel.img -drive if=none,id=hd,format=raw,file=rootfs.ext2 -device virtio-blk-device,drive=hd -append "console=ttyS0 root=/dev/vda rootfstype=ext2 rw virtio_mmio.device=0x200@0xfc000000:5"
+
+frv-npt-gcc-15-kernel-4.9.337-static-nommu-elf:
+  toolchain: toolchain-frv-gcc-15.3.0-npt-static-nommu-fdpic
+  gcc_prefix: frv-openadk-linux-uclibc-
+  kernel_vers: 4.9.337
+  kernel_dir: v4.x
+  kernel_arch: frv
+  config_file: config.frv_npt
+  qemu_kernel: kernel-frv.img
+  qemu_cmd: qemu-system-frv -M mb93091 -nographic -kernel kernel.img -drive if=none,id=hd,format=raw,file=rootfs.ext2 -device virtio-blk-device,drive=hd -append "console=ttyS0 root=/dev/vda rootfstype=ext2 rw virtio_mmio.device=0x200@0xfc000000:5"
+
+h8300h-no-gcc-13-kernel-4.4.302-static-nommu-flat:
+  toolchain: toolchain-h8300-h8300h-gcc-13.4.0-no-static-nommu-flat
+  gcc_prefix: h8300-openadk-linux-uclibc-
+  kernel_vers: 4.4.302
+  kernel_dir: v4.x
+  kernel_arch: h8300
+  config_file: config.h8300
+  qemu_kernel: kernel-h8300.img
+  qemu_cmd: qemu-system-h8300 -M edosk2674,ram-base=0x100000 -m 14M -nographic -kernel kernel.img -drive file=rootfs.ext2,format=raw,if=none,id=hd -device virtio-blk-device,drive=hd
+
+hppa-no-gcc-13-kernel-6.1.53-static-elf:
+  toolchain: toolchain-hppa-gcc-13.2.0-no-static
+  gcc_prefix: hppa-openadk-linux-uclibc-
+  kernel_vers: 6.1.53
+  kernel_dir: v6.x
+  kernel_arch: parisc
+  config_file: config.hppa
+  qemu_kernel: kernel-hppa.img
+  qemu_cmd: qemu-system-hppa -kernel  kernel.img -initrd rootfs.img -nographic
+
+hppa-npt-gcc-13-kernel-6.1.53-shared-elf:
+  toolchain: toolchain-hppa-gcc-13.5.0-npt-shared
+  gcc_prefix: hppa-openadk-linux-uclibc-
+  kernel_vers: 6.1.53
+  kernel_dir: v6.x
+  kernel_arch: parisc
+  config_file: config.hppa_npt_shared
+  qemu_kernel: kernel-hppa.img
+  qemu_cmd: qemu-system-hppa -kernel kernel.img -drive if=scsi,format=raw,file=rootfs.ext2 -append "console=ttyS0 root=/dev/sda rw" -nographic
+
+hppa-npt-gcc-13-kernel-6.1.53-static-elf:
+  toolchain: toolchain-hppa-gcc-13.5.0-npt-static
+  gcc_prefix: hppa-openadk-linux-uclibc-
+  kernel_vers: 6.1.53
+  kernel_dir: v6.x
+  kernel_arch: parisc
+  config_file: config.hppa_npt
+  qemu_kernel: kernel-hppa.img
+  qemu_cmd: qemu-system-hppa -kernel kernel.img -drive if=scsi,format=raw,file=rootfs.ext2 -append "console=ttyS0 root=/dev/sda rw" -nographic
+
+i686-npt-gcc-13-kernel-4.19.56-shared-elf:
+  toolchain: toolchain-i686-gcc-13.2.0-npt-shared
+  gcc_prefix: i686-openadk-linux-uclibc-
+  kernel_vers: 4.19.56
+  kernel_dir: v4.x
+  kernel_arch: x86
+  config_file: config.x86
+  qemu_kernel: kernel-x86.img
+  qemu_cmd: qemu-system-i386 -machine accel=kvm:tcg -m 1G -smp 4 -append "console=ttyS0" -nographic  -kernel kernel.img -initrd rootfs.img
+
+i686-npt-gcc-13-kernel-6.18.33-shared-elf:
+  toolchain: toolchain-i686-gcc-13.2.0-npt-shared
+  gcc_prefix: i686-openadk-linux-uclibc-
+  kernel_vers: 6.18.33
+  kernel_dir: v6.x
+  kernel_arch: x86
+  config_file: config.x86-time64
+  qemu_kernel: kernel-i386-6.18.33.img
+  qemu_cmd: qemu-system-i386 -machine accel=kvm:tcg -m 1G -smp 4 -append "console=ttyS0" -nographic  -kernel kernel.img -initrd rootfs.img
+
+i686-npt-gcc-15-kernel-6.18.33-openadk-shared-elf:
+  toolchain: toolchain-i686-gcc-15.2.0-npt-shared
+  gcc_prefix: i686-openadk-linux-uclibc-
+  kernel_vers: 6.18.33
+  kernel_dir: v6.x
+  kernel_arch: x86
+  config_file: config.x86-openadk-20260602
+  qemu_kernel: kernel-i386-6.18.33-openadk.img
+  qemu_cmd: qemu-system-i386 -machine pc,accel=kvm:tcg -m 1G -nographic -kernel kernel.img -initrd rootfs.img
+
+ia64-lt-gcc-15-kernel-6.6.23-static-elf:
+  toolchain: toolchain-ia64-gcc-15.3.0-lt-static
+  gcc_prefix: ia64-openadk-linux-uclibc-
+  kernel_vers: 6.6.23
+  kernel_dir: v6.x
+  kernel_arch: ia64
+  config_file: config.ia64
+  qemu_kernel: kernel-ia64.img
+  qemu_cmd: qemu-system-ia64 -M virt -nographic -m 1G -kernel kernel.img -initrd rootfs.img.xz -append console=ttyS0
+
+ia64-npt-gcc-15-kernel-6.6.23-static-elf:
+  toolchain: toolchain-ia64-gcc-15.3.0-npt-static
+  gcc_prefix: ia64-openadk-linux-uclibc-
+  kernel_vers: 6.6.23
+  kernel_dir: v6.x
+  kernel_arch: ia64
+  config_file: config.ia64_npt
+  qemu_kernel: kernel-ia64.img
+  qemu_cmd: qemu-system-ia64 -M virt -nographic -m 1G -kernel kernel.img -initrd rootfs.img.xz -append console=ttyS0
+
+kvx-v1-npt-gcc-9-kernel-kvx-shared-elf:
+  toolchain: toolchain-kvx-gcc-9.4.1-npt-shared
+  gcc_prefix: kvx-openadk-linux-uclibc-
+  kernel_vers: kvx
+  kernel_dir: v6.x
+  kernel_arch: kvx
+  config_file: config.kvx
+  qemu_kernel: kernel-kvx.img
+  qemu_cmd: qemu-system-kvx -kernel kernel.img -m 1024M  -nographic
+
+lm32-no-gcc-4.5-kernel-lm32-3.5-static-nommu-flat:
+  toolchain: toolchain-lm32-gcc-4.5.4-no-static-nommu-flat
+  gcc_prefix: lm32-openadk-uclinux-uclibc-
+  kernel_vers: lm32-3.5
+  kernel_dir: v3.x
+  kernel_arch: lm32
+  config_file: config.lm32
+  qemu_kernel: kernel-lm32.img
+  qemu_cmd: qemu-system-lm32 -M milkymist -nographic -kernel kernel.img -initrd rootfs.img.xz
+
+lm32-no-gcc-4.5-kernel-vintux-6.18.71-static-nommu-flat:
+  toolchain: toolchain-lm32-gcc-4.5.4-no-static-nommu-flat
+  gcc_prefix: lm32-openadk-uclinux-uclibc-
+  kernel_vers: lm32-vintux-6.18.71
+  kernel_dir: v6.x
+  kernel_arch: lm32
+  config_file: config.lm32
+  qemu_kernel: kernel-lm32-vintux.img
+  qemu_cmd: qemu-system-lm32 -M milkymist -nographic -kernel kernel.img -initrd rootfs.img.xz
+
+# The loongarch64 port came in with d2e31f069 (Bernhard Rosenkraenzer, via
+# Waldemar) after 1.0.59, so the toolchain is built by openadk against
+# uClibc-ng from git; gcc itself knows LoongArch only with glibc and musl,
+# openadk's loongarch-uclibc.patch adds the triplet.
+#
+# The config is riscv64_shared with the target swapped: 64 bit, NPTL,
+# shared, so a failure has the arch as its first suspect.
+#
+# qemu-system-loongarch64 is 11.1 or later. The 8.1.2 one used
+# before it needed edk2 firmware and took 69 s to boot with more than one
+# CPU; 11.1.0 boots the EFI zboot image directly. That image has to be
+# gzip, qemu's loader refuses zboot with zstd.
+loongarch64-npt-gcc-16-kernel-6.18.37-shared-elf:
+  toolchain: toolchain-loongarch64-gcc-16.2.0-npt-shared
+  gcc_prefix: loongarch64-openadk-linux-uclibc-
+  kernel_vers: 6.18.37
+  kernel_dir: v6.x
+  kernel_arch: loongarch
+  config_file: config.loongarch64
+  qemu_kernel: kernel-loongarch64.img
+  qemu_cmd: qemu-system-loongarch64 -M virt -m 1G -smp 4 -nographic -kernel kernel.img -initrd rootfs.img.xz -append console=ttyS0,115200
+
+# The m68328 machine of the qemu fork: a 68000 with the MC68328's
+# interrupt controller and timer. The rootfs goes in uncompressed,
+# without an MMU the kernel cannot allocate the xz dictionary. The
+# kernel is built for 512 MiB (CONFIG_RAMSIZE), the machine has 128 by
+# default.
+# What this target is for: the 68000 and 68010 have no CAS, so they take the
+# kernel helper path in bits/atomic.h that ColdFire uses. That path had no
+# coverage here - every other m68k toolchain is 68040 or ColdFire - until a
+# Buildroot autobuilder found it.
+m68k-68000-lt-gcc-15-kernel-6.18.37-static-nommu-flat:
+  toolchain: toolchain-m68k-68000-gcc-15.3.0-lt-static-nommu-flat
+  gcc_prefix: m68k-openadk-uclinux-uclibc-
+  kernel_vers: 6.18.37
+  kernel_dir: v6.x
+  kernel_arch: m68k
+  config_file: config.m68k_68000
+  qemu_kernel: kernel-m68k-68000.img
+  qemu_cmd: qemu-system-m68k -M m68328 -m 512M -nographic -kernel kernel.img -initrd rootfs.img -append console=ttyS0,115200
+
+# The qemu fork models the 68851 PMMU, which upstream qemu does not;
+# the kernel is the 68040 config with M68020/M68030 added.
+# Same toolchain as the 68040 target, built for the 68020 through
+# UCLIBC_EXTRA_CFLAGS="-mcpu=68020" in the config; gcc ships an m68020
+# multilib, so libgcc matches. The 68020 is the smallest core with CAS,
+# which is what bits/atomic.h keys on.
+m68k-68020-npt-gcc-13-kernel-5.4.259-shared-elf:
+  toolchain: toolchain-m68k-68040-gcc-13.2.0-npt-shared
+  gcc_prefix: m68k-openadk-linux-uclibc-
+  kernel_vers: 5.4.259
+  kernel_dir: v5.x
+  kernel_arch: m68k
+  config_file: config.m68k_68020
+  qemu_kernel: kernel-m68k-68020.img
+  qemu_cmd: qemu-system-m68k -M virt -cpu m68020 -m 512M -nographic -kernel kernel.img -initrd rootfs.img.xz
+
+m68k-68040-npt-gcc-13-kernel-5.4.259-shared-elf:
+  toolchain: toolchain-m68k-68040-gcc-13.2.0-npt-shared
+  gcc_prefix: m68k-openadk-linux-uclibc-
+  kernel_vers: 5.4.259
+  kernel_dir: v5.x
+  kernel_arch: m68k
+  config_file: config.m68k
+  qemu_kernel: kernel-m68k.img
+  qemu_cmd: qemu-system-m68k -nographic -M virt -m 512M -kernel kernel.img  -initrd rootfs.img.xz
+
+m68k-cf5208-no-gcc-15-kernel-6.18.37-static-nommu-elf:
+  toolchain: toolchain-m68k-cf5208-gcc-15.3.0-npt-static-nommu-elf
+  gcc_prefix: m68k-openadk-linux-uclibc-
+  kernel_vers: 6.18.37
+  kernel_dir: v6.x
+  kernel_arch: m68k
+  config_file: config.m68k_cf5208_elf_nommu
+  qemu_kernel: kernel-m68k-cf5208.img
+  qemu_cmd: qemu-system-m68k -nographic -M mcf5208evb -cpu m5208 -kernel kernel.img -m 512 -drive if=none,id=hd,format=raw,file=rootfs.ext2 -device virtio-blk-device,drive=hd -append "console=ttyS0 root=/dev/vda rootfstype=ext2 rw virtio_mmio.device=0x200@0xfc0f0000:94"
+
+# Built for cf5208 because that is the core qemu runs. Do not reach for the
+# cf51 toolchain here: -mcpu=51 is ISA C (the small V1 core carries the
+# richer ISA) while the m5208 is ISA A+, and the ISAs are incremental, so
+# cf51 code may hold instructions this machine rejects. Ask gcc with
+# -mcpu=X -dM -E -, the core number says nothing about the ISA.
+m68k-cf5208-no-gcc-15-kernel-6.18.37-static-nommu-flat:
+  toolchain: toolchain-m68k-cf5208-gcc-15.3.0-no-static-nommu-flat
+  gcc_prefix: m68k-openadk-uclinux-uclibc-
+  kernel_vers: 6.18.37
+  kernel_dir: v6.x
+  kernel_arch: m68k
+  config_file: config.m68k_cf_nommu
+  qemu_kernel: kernel-m68k-cf5208.img
+  qemu_cmd: qemu-system-m68k -nographic -M mcf5208evb -cpu m5208 -kernel kernel.img -m 512 -drive if=none,id=hd,format=raw,file=rootfs.ext2 -device virtio-blk-device,drive=hd -append "console=ttyS0 root=/dev/vda rootfstype=ext2 rw virtio_mmio.device=0x200@0xfc0f0000:94"
+
+m68k-cf5208-npt-gcc-15-kernel-6.18.37-static-nommu-elf:
+  toolchain: toolchain-m68k-cf5208-gcc-15.3.0-npt-static-nommu-elf
+  gcc_prefix: m68k-openadk-linux-uclibc-
+  kernel_vers: 6.18.37
+  kernel_dir: v6.x
+  kernel_arch: m68k
+  config_file: config.m68k_cf5208_elf_nommu_npt
+  qemu_kernel: kernel-m68k-cf5208.img
+  qemu_cmd: qemu-system-m68k -nographic -M mcf5208evb -cpu m5208 -kernel kernel.img -m 512 -drive if=none,id=hd,format=raw,file=rootfs.ext2 -device virtio-blk-device,drive=hd -append "console=ttyS0 root=/dev/vda rootfstype=ext2 rw virtio_mmio.device=0x200@0xfc0f0000:94"
+
+# The console is the Debug Adapter's channel 1 (ttyDA1), which falls
+# back to the first serial when no chan1 chardev is given.
+metag-npt-gcc-4.2-kernel-4.4.302-shared-elf:
+  toolchain: toolchain-metag-gcc-4.2.4-npt-shared
+  gcc_prefix: metag-openadk-linux-uclibc-
+  kernel_vers: 4.4.302
+  kernel_dir: v4.x
+  kernel_arch: metag
+  config_file: config.metag
+  qemu_kernel: kernel-metag.img
+  qemu_cmd: qemu-system-meta -M 01sp -nographic -device da,exit_threads=1 -kernel kernel.img -initrd rootfs.img.xz
+
+# Buildroot's default microblaze is big endian (BR2_microblaze; the "el" is
+# the variant), while both of our microblaze targets are little endian. The
+# port carries hand written assembler -- crt1.S, clone.S, setjmp.S, the
+# lwx/swx sequences in bits/atomic.h -- so a byte order that nothing ever
+# runs is worth covering.
+microblaze-be-npt-gcc-15-kernel-5.4.259-shared-elf:
+  toolchain: toolchain-microblaze-gcc-15.3.0-npt-shared
+  gcc_prefix: microblaze-openadk-linux-uclibc-
+  kernel_vers: 5.4.259
+  kernel_dir: v5.x
+  kernel_arch: microblaze
+  config_file: config.microblaze
+  qemu_kernel: kernel-microblaze.img
+  qemu_cmd: qemu-system-microblaze -M petalogix-s3adsp1800 -nographic -kernel kernel.img -initrd rootfs.img.xz
+
+microblaze-le-npt-gcc-12-kernel-5.4.259-shared-elf:
+  toolchain: toolchain-microblazeel-gcc-12.5.0-npt-shared
+  gcc_prefix: microblazeel-openadk-linux-uclibc-
+  kernel_vers: 5.4.259
+  kernel_dir: v5.x
+  kernel_arch: microblaze
+  config_file: config.microblazeel
+  qemu_kernel: kernel-microblazeel.img
+  qemu_cmd: qemu-system-microblaze -M petalogix-s3adsp1800,endianness=little -nographic -kernel kernel.img -initrd rootfs.img.xz
+
+microblaze-le-npt-gcc-16-kernel-5.4.259-shared-elf:
+  toolchain: toolchain-microblazeel-gcc-16.2.0-npt-shared
+  gcc_prefix: microblazeel-openadk-linux-uclibc-
+  kernel_vers: 5.4.259
+  kernel_dir: v5.x
+  kernel_arch: microblaze
+  config_file: config.microblazeel
+  qemu_kernel: kernel-microblazeel.img
+  qemu_cmd: qemu-system-microblaze -M petalogix-s3adsp1800,endianness=little -nographic -kernel kernel.img -initrd rootfs.img.xz
+
+# Buildroot's default mips is big endian o32 (BR2_mips), while all three of
+# our o32 targets are little endian. The only big endian mips we run today is
+# n32/n64, which uses a different syscall convention.
+mips32-be-npt-gcc-15-kernel-6.1.60-shared-elf:
+  toolchain: toolchain-mips-mips32-gcc-15.3.0-npt-shared-hard
+  gcc_prefix: mips-openadk-linux-uclibc-
+  kernel_vers: 6.1.60
+  kernel_dir: v6.x
+  kernel_arch: mips
+  config_file: config.mips_shared_be
+  qemu_kernel: kernel-mips32.img
+  qemu_cmd: qemu-system-mips -M malta -nographic -kernel kernel.img -initrd rootfs.img
+
+mips32-le-npt-gcc-13-kernel-4.19.56-shared-elf:
+  toolchain: toolchain-mipsel-mips32-gcc-13.2.0-npt-shared-hard
+  gcc_prefix: mipsel-openadk-linux-uclibc-
+  kernel_vers: 4.19.56
+  kernel_dir: v4.x
+  kernel_arch: mips
+  config_file: config.mips_shared
+  qemu_kernel: kernel-mips32el.img
+  qemu_cmd: qemu-system-mipsel -M malta -nographic -kernel kernel.img -initrd rootfs.img
+
+mips32-le-npt-gcc-13-kernel-6.1.60-shared-elf:
+  toolchain: toolchain-mipsel-mips32-gcc-13.2.0-npt-shared-hard
+  gcc_prefix: mipsel-openadk-linux-uclibc-
+  kernel_vers: 6.1.60
+  kernel_dir: v6.x
+  kernel_arch: mips
+  config_file: config.mips_shared
+  qemu_kernel: kernel-mips32el.img
+  qemu_cmd: qemu-system-mipsel -M malta -nographic -kernel kernel.img -initrd rootfs.img
+
+# Release 6 of the MIPS ISA, which is not an increment but a break: lwl/lwr,
+# swl/swr, movn/movz, the branch-likely forms and the old mult/div encodings
+# are gone. The other mips targets here build MIPS32 release 1 - the 1999
+# original - so nothing was ever compiled against those removals.
+#
+# Same ABI (o32), endianness, thread model, libm variant and machine as
+# mips32-le-npt, on purpose: the ISA revision is then the only difference,
+# and a failure has one place to come from.
+#
+# uClibc-ng turned out to be mostly ready: memcpy.S and memset.S carry
+# "#if __mips_isa_rev > 5" and use align/dalign there. The MOVN/MOVZ macros
+# in sys/asm.h pick by _MIPS_ISA rather than the revision and would emit
+# instructions r6 does not have - but nothing in the tree uses them.
+mips32r6-le-npt-gcc-15-kernel-6.18.37-shared-elf:
+  toolchain: toolchain-mipsel-mips32r6-gcc-15.3.0-npt-shared-hard
+  gcc_prefix: mipsel-openadk-linux-uclibc-
+  kernel_vers: 6.18.37
+  kernel_dir: v6.x
+  kernel_arch: mips
+  config_file: config.mips32r6
+  qemu_kernel: kernel-mips32r6el.img
+  qemu_cmd: qemu-system-mipsel -M malta -cpu mips32r6-generic -nographic -kernel kernel.img -initrd rootfs.img
+
+mips64-be-n32-lt-gcc-13-kernel-4.19.56-shared-elf:
+  toolchain: toolchain-mips64-gcc-13.2.0-npt-shared-n32
+  gcc_prefix: mips64-openadk-linux-uclibcabin32-
+  kernel_vers: 4.19.56
+  kernel_dir: v4.x
+  kernel_arch: mips
+  config_file: config.mips64-n32
+  qemu_kernel: kernel-mips64-n32.img
+  qemu_cmd: qemu-system-mips64 -kernel kernel.img -initrd rootfs.img -append "console=ttyS0" -m 512M -nographic
+
+mips64-be-n32-lt-gcc-13-kernel-6.1.60-shared-elf:
+  toolchain: toolchain-mips64-gcc-13.2.0-npt-shared-n32
+  gcc_prefix: mips64-openadk-linux-uclibcabin32-
+  kernel_vers: 6.1.60
+  kernel_dir: v6.x
+  kernel_arch: mips
+  config_file: config.mips64-n32
+  qemu_kernel: kernel-mips64-n32.img
+  qemu_cmd: qemu-system-mips64 -kernel kernel.img -initrd rootfs.img -append "console=ttyS0" -m 512M -nographic
+
+mips64-be-n64-npt-gcc-13-kernel-6.1.60-shared-elf:
+  toolchain: toolchain-mips64-gcc-13.2.0-npt-shared-n64
+  gcc_prefix: mips64-openadk-linux-uclibcabi64-
+  kernel_vers: 6.1.60
+  kernel_dir: v6.x
+  kernel_arch: mips
+  config_file: config.mips64-n64
+  qemu_kernel: kernel-mips64-n32.img
+  qemu_cmd: qemu-system-mips64 -kernel kernel.img -initrd rootfs.img -append "console=ttyS0" -m 512M -nographic
+
+mips64-le-n32-lt-gcc-13-kernel-4.19.56-shared-elf:
+  toolchain: toolchain-mips64el-gcc-13.2.0-npt-shared-n32
+  gcc_prefix: mips64el-openadk-linux-uclibcabin32-
+  kernel_vers: 4.19.56
+  kernel_dir: v4.x
+  kernel_arch: mips
+  config_file: config.mips64le-n32
+  qemu_kernel: kernel-mips64le-n32.img
+  qemu_cmd: qemu-system-mips64el -kernel kernel.img -initrd rootfs.img -append "console=ttyS0" -m 512M -nographic
+
+mips64-le-n32-lt-gcc-13-kernel-6.1.60-shared-elf:
+  toolchain: toolchain-mips64el-gcc-13.2.0-npt-shared-n32
+  gcc_prefix: mips64el-openadk-linux-uclibcabin32-
+  kernel_vers: 6.1.60
+  kernel_dir: v6.x
+  kernel_arch: mips
+  config_file: config.mips64le-n32
+  qemu_kernel: kernel-mips64le-n32.img
+  qemu_cmd: qemu-system-mips64el -kernel kernel.img -initrd rootfs.img -append "console=ttyS0" -m 512M -nographic
+
+mips64-le-n64-npt-gcc-13-kernel-6.1.60-shared-elf:
+  toolchain: toolchain-mips64el-gcc-13.2.0-npt-shared-n64
+  gcc_prefix: mips64el-openadk-linux-uclibcabi64-
+  kernel_vers: 6.1.60
+  kernel_dir: v6.x
+  kernel_arch: mips
+  config_file: config.mips64le-n64
+  qemu_kernel: kernel-mips64le-n32.img
+  qemu_cmd: qemu-system-mips64el -kernel kernel.img -initrd rootfs.img -append "console=ttyS0" -m 512M -nographic
+
+nds32-le-npt-gcc-13-kernel-5.10.217-shared-elf:
+  toolchain: toolchain-nds32le-gcc-13.2.0-npt-shared
+  gcc_prefix: nds32le-openadk-linux-uclibc-
+  kernel_vers: 5.10.217
+  kernel_dir: v5.x
+  kernel_arch: nds32
+  config_file: config.nds32le
+  qemu_kernel: kernel-nds32.img
+  qemu_cmd: qemu-system-nds32 -M ae3xx -nographic -kernel kernel.img -initrd rootfs.img.xz -append console=ttyS0
+
+nds32-le-npt-gcc-13-kernel-5.15.128-shared-elf:
+  toolchain: toolchain-nds32le-gcc-13.2.0-npt-shared
+  gcc_prefix: nds32le-openadk-linux-uclibc-
+  kernel_vers: 5.15.128
+  kernel_dir: v5.x
+  kernel_arch: nds32
+  config_file: config.nds32le
+  qemu_kernel: kernel-nds32.img
+  qemu_cmd: qemu-system-nds32 -M ae3xx -nographic -kernel kernel.img -initrd rootfs.img.xz -append console=ttyS0
+
+nds32-le-npt-gcc-4.9.3-kernel-3.4.112-shared-elf:
+  toolchain: toolchain-nds32le-gcc-4.9.3-npt-shared
+  gcc_prefix: nds32le-openadk-linux-uclibc-
+  kernel_vers: nds32-3.4.112
+  kernel_dir: v3.x
+  kernel_arch: nds32
+  config_file: config.nds32le
+  qemu_kernel: kernel-nds32-3.4.img
+  qemu_cmd: qemu-system-nds32 -M ag101p -nographic -kernel kernel.img -initrd rootfs.img.xz -append console=ttyS0
+
+nios2-no-gcc-13-kernel-6.1.53-static-elf:
+  toolchain: toolchain-nios2-gcc-13.2.0-no-static
+  gcc_prefix: nios2-openadk-linux-uclibc-
+  kernel_vers: 6.1.53
+  kernel_dir: v6.x
+  kernel_arch: nios2
+  config_file: config.nios2
+  qemu_kernel: kernel-nios2.img
+  qemu_cmd: qemu-system-nios2 -M 10m50-ghrd -nographic -kernel kernel.img -initrd rootfs.img.xz
+
+nios2-npt-gcc-13-kernel-6.1.53-shared-elf:
+  toolchain: toolchain-nios2-gcc-13.4.0-npt-shared
+  gcc_prefix: nios2-openadk-linux-uclibc-
+  kernel_vers: 6.1.53
+  kernel_dir: v6.x
+  kernel_arch: nios2
+  config_file: config.nios2_shared
+  qemu_kernel: kernel-nios2.img
+  qemu_cmd: qemu-system-nios2 -M 10m50-ghrd -nographic -kernel kernel.img -initrd rootfs.img.xz
+
+or1k-npt-gcc-10-kernel-6.1.53-shared-elf:
+  toolchain: toolchain-or1k-gcc-10.5.0-npt-shared
+  gcc_prefix: or1k-openadk-linux-uclibc-
+  kernel_vers: 6.1.53
+  kernel_dir: v6.x
+  kernel_arch: openrisc
+  config_file: config.or1k
+  qemu_kernel: kernel-or1k.img
+  qemu_cmd: qemu-system-or1k -cpu or1200 -M or1k-sim -kernel kernel.img -initrd rootfs.img.xz -m 512M -nographic
+
+# https://community.mnt.re/t/old-mac-os-on-reform-with-qemu/881/9
+powerpc-npt-gcc-12-kernel-4.19.56-shared-elf:
+  toolchain: toolchain-ppc-gcc-12.3.0-npt-shared-soft
+  gcc_prefix: ppc-openadk-linux-uclibc-
+  kernel_vers: 4.19.56
+  kernel_dir: v4.x
+  kernel_arch: powerpc
+  config_file: config.powerpc
+  qemu_kernel: kernel-ppc-mac99.img
+  qemu_cmd: qemu-system-ppc -m 1G -L pc-bios -M mac99,via=pmu  -nographic -append 'console=ttyS0' -kernel kernel.img -initrd rootfs.img.xz -audiodev id=none,driver=none
+
+# https://community.mnt.re/t/old-mac-os-on-reform-with-qemu/881/9
+powerpc-npt-gcc-12-kernel-6.1.60-shared-elf-sfp:
+  toolchain: toolchain-ppc-gcc-12.5.0-npt-shared-soft-sfp
+  gcc_prefix: ppc-openadk-linux-uclibc-
+  kernel_vers: 6.1.60
+  kernel_dir: v6.x
+  kernel_arch: powerpc
+  config_file: config.powerpc
+  qemu_kernel: kernel-ppc-mac99.img
+  qemu_cmd: qemu-system-ppc -m 1G -L pc-bios -M mac99,via=pmu  -nographic -append 'console=ttyS0' -kernel kernel.img -initrd rootfs.img.xz -audiodev id=none,driver=none
+
+# https://community.mnt.re/t/old-mac-os-on-reform-with-qemu/881/9
+powerpc-npt-gcc-12-kernel-6.1.60-shared-elf:
+  toolchain: toolchain-ppc-gcc-12.3.0-npt-shared-soft
+  gcc_prefix: ppc-openadk-linux-uclibc-
+  kernel_vers: 6.1.60
+  kernel_dir: v6.x
+  kernel_arch: powerpc
+  config_file: config.powerpc-time64
+  qemu_kernel: kernel-ppc-mac99.img
+  qemu_cmd: qemu-system-ppc -m 1G -L pc-bios -M mac99,via=pmu  -nographic -append 'console=ttyS0' -kernel kernel.img -initrd rootfs.img.xz -audiodev id=none,driver=none
+
+# e500v2 with SPE on qemu's paravirt e500 board; the rootfs is an ext2
+# disk on virtio-blk-pci (see kernel-ppc-e500.README in the imgs repo).
+powerpc-spe-npt-gcc-8-kernel-6.1.60-shared-elf:
+  toolchain: toolchain-ppc-8548-gcc-8.5.0-npt-shared-hard
+  gcc_prefix: ppc-openadk-linux-uclibcspe-
+  kernel_vers: 6.1.60
+  kernel_dir: v6.x
+  kernel_arch: powerpc
+  config_file: config.powerpc-spe
+  qemu_kernel: kernel-ppc-e500.img
+  qemu_cmd: qemu-system-ppc -M ppce500 -cpu e500v2 -m 512M -nographic -nic none -kernel kernel.img -drive if=none,id=hd,format=raw,file=rootfs.ext2 -device virtio-blk-pci,drive=hd -append "console=ttyS0 root=/dev/vda rootfstype=ext2 rw"
+
+# Buildroot's riscv32 default is RV32IMAFDC with the ilp32d ABI, while our
+# riscv32 targets are all rv32imac/ilp32, i.e. soft float.
+#
+# No new config and no new kernel image: the ABI lives entirely in the
+# toolchain, uClibc-ng only sees UCLIBC_HAS_FPU, which config.riscv32_shared
+# already sets, and kernel-riscv32.config already has CONFIG_FPU=y. Verified
+# by booting an ilp32d binary on that very image.
+riscv32-hf-npt-gcc-15-kernel-6.5.10-shared-elf:
+  toolchain: toolchain-riscv32-rv32imafdc-gcc-15.3.0-npt-shared
+  gcc_prefix: riscv32-openadk-linux-uclibc-
+  kernel_vers: 6.5.10
+  kernel_dir: v6.x
+  kernel_arch: riscv
+  config_file: config.riscv32_shared
+  qemu_kernel: kernel-riscv32.img
+  qemu_cmd: qemu-system-riscv32 -M virt -nographic -kernel kernel.img -initrd rootfs.img
+
+riscv32-no-gcc-10-kernel-5.1.21-static-elf:
+  toolchain: toolchain-riscv32-rv32imac-gcc-10.5.0-no-static-nommu-flat
+  gcc_prefix: riscv32-openadk-linux-uclibc-
+  kernel_vers: 5.1.21
+  kernel_dir: v5.x
+  kernel_arch: riscv
+  config_file: config.riscv32-elf
+  qemu_kernel: kernel-riscv32.img
+  qemu_cmd: qemu-system-riscv32 -M virt -nographic -kernel kernel.img -initrd rootfs.img
+
+riscv32-no-gcc-10-kernel-6.5.10-static-elf:
+  toolchain: toolchain-riscv32-rv32imac-gcc-10.5.0-no-static-nommu-flat
+  gcc_prefix: riscv32-openadk-linux-uclibc-
+  kernel_vers: 6.5.10
+  kernel_dir: v6.x
+  kernel_arch: riscv
+  config_file: config.riscv32-elf
+  qemu_kernel: kernel-riscv32.img
+  qemu_cmd: qemu-system-riscv32 -M virt -nographic -kernel kernel.img -initrd rootfs.img
+
+riscv32-no-gcc-10-kernel-6.5.10-static-nommu-flat:
+  toolchain: toolchain-riscv32-rv32imac-gcc-10.5.0-no-static-nommu-flat
+  gcc_prefix: riscv32-openadk-linux-uclibc-
+  kernel_vers: 6.5.10
+  kernel_dir: v6.x
+  kernel_arch: riscv
+  config_file: config.riscv32
+  qemu_kernel: kernel-riscv32-nommu-6.18.img
+  qemu_cmd: qemu-system-riscv32 -M virt -nographic -bios none -kernel kernel.img -initrd rootfs.img
+
+riscv32-no-gcc-15-kernel-6.18.33-static-nommu-elf:
+  toolchain: toolchain-riscv32-rv32imac-gcc-15.2.0-lt-static-nommu-flat
+  gcc_prefix: riscv32-openadk-linux-uclibc-
+  kernel_vers: 6.18.33
+  kernel_dir: v6.x
+  kernel_arch: riscv
+  config_file: config.riscv32_elf_nommu
+  qemu_kernel: kernel-riscv32-nommu-6.18.img
+  qemu_cmd: qemu-system-riscv32 -M virt -m 512 -nographic -bios none -kernel kernel.img -initrd rootfs.img
+
+riscv32-no-gcc-15-kernel-6.18.33-static-nommu-flat:
+  toolchain: toolchain-riscv32-rv32imac-gcc-15.2.0-lt-static-nommu-flat
+  gcc_prefix: riscv32-openadk-linux-uclibc-
+  kernel_vers: 6.18.33
+  kernel_dir: v6.x
+  kernel_arch: riscv
+  config_file: config.riscv32-wbx
+  qemu_kernel: kernel-riscv32-nommu-6.18.img
+  qemu_cmd: qemu-system-riscv32 -M virt -nographic -bios none -kernel kernel.img -initrd rootfs.img
+
+riscv32-npt-gcc-15-kernel-6.18.33-static-nommu-elf:
+  toolchain: toolchain-riscv32-rv32imac-gcc-15.3.0-npt-static-nommu-elf
+  gcc_prefix: riscv32-openadk-linux-uclibc-
+  kernel_vers: 6.18.33
+  kernel_dir: v6.x
+  kernel_arch: riscv
+  config_file: config.riscv32_elf_nommu_npt
+  qemu_kernel: kernel-riscv32-nommu-6.18.img
+  qemu_cmd: qemu-system-riscv32 -M virt -m 512 -nographic -bios none -kernel kernel.img -initrd rootfs.img
+
+riscv32-npt-gcc-15-kernel-6.5.10-shared-elf-sfp:
+  toolchain: toolchain-riscv32-rv32imac-gcc-15.3.0-npt-shared-sfp
+  gcc_prefix: riscv32-openadk-linux-uclibc-
+  kernel_vers: 6.5.10
+  kernel_dir: v6.x
+  kernel_arch: riscv
+  config_file: config.riscv32_shared
+  qemu_kernel: kernel-riscv32.img
+  qemu_cmd: qemu-system-riscv32 -M virt -nographic -kernel kernel.img -initrd rootfs.img
+
+riscv32-npt-gcc-15-kernel-6.5.10-shared-elf:
+  toolchain: toolchain-riscv32-rv32imac-gcc-15.3.0-npt-shared
+  gcc_prefix: riscv32-openadk-linux-uclibc-
+  kernel_vers: 6.5.10
+  kernel_dir: v6.x
+  kernel_arch: riscv
+  config_file: config.riscv32_shared
+  qemu_kernel: kernel-riscv32.img
+  qemu_cmd: qemu-system-riscv32 -M virt -nographic -kernel kernel.img -initrd rootfs.img
+
+# RV64IMAFDC, so the F and D extensions in hardware and the LP64D ABI. The
+# other eight riscv targets are soft float; this is the first with an FPU.
+#
+# It carries UCLIBC_LIBM_ACCURATE for the same reason aarch64-be does: both
+# libm variants use fma() as a building block, and until today the accurate
+# tier ran only on targets without the instruction, where every call lands in
+# the software fma of libm/s_fma.c - measured at 10x the cost. This toolchain
+# sets __FP_FAST_FMA and the libc it builds has 436 fmadd/fmsub instructions.
+#
+# No new kernel needed: kernel-riscv64.img already has CONFIG_FPU=y, and the
+# virt machine's default cpu has F and D.
+riscv64-hf-npt-gcc-15-kernel-6.5.10-shared-elf:
+  toolchain: toolchain-riscv64-rv64imafdc-gcc-15.3.0-npt-shared
+  gcc_prefix: riscv64-openadk-linux-uclibc-
+  kernel_vers: 6.5.10
+  kernel_dir: v6.x
+  kernel_arch: riscv
+  config_file: config.riscv64_hf
+  qemu_kernel: kernel-riscv64.img
+  qemu_cmd: qemu-system-riscv64 -M virt -m 512 -nographic -append console=ttyS0  -kernel kernel.img -initrd rootfs.img.xz
+
+riscv64-npt-gcc-10-kernel-4.19.56-shared-elf:
+  toolchain: toolchain-riscv64-rv64imac-gcc-10.5.0-npt-shared
+  gcc_prefix: riscv64-openadk-linux-uclibc-
+  kernel_vers: 4.19.56
+  kernel_dir: v4.x
+  kernel_arch: riscv
+  config_file: config.riscv64_shared
+  qemu_kernel: kernel-riscv64.img
+  qemu_cmd: qemu-system-riscv64 -M virt -m 512 -nographic -append console=ttyS0  -kernel kernel.img -initrd rootfs.img.xz
+
+riscv64-npt-gcc-10-kernel-4.19.56-static-elf:
+  toolchain: toolchain-riscv64-rv64imac-gcc-10.5.0-npt-static
+  gcc_prefix: riscv64-openadk-linux-uclibc-
+  kernel_vers: 4.19.56
+  kernel_dir: v4.x
+  kernel_arch: riscv
+  config_file: config.riscv64_static
+  qemu_kernel: kernel-riscv64.img
+  qemu_cmd: qemu-system-riscv64 -M virt -m 1024 -nographic -append console=ttyS0  -kernel kernel.img -initrd rootfs.img.xz
+
+sh2-be-no-gcc-10-kernel-4.19.56-static-nommu-flat:
+  toolchain: toolchain-sh2eb-gcc-10.5.0-no-static-nommu-flat
+  gcc_prefix: sh2eb-openadk-linux-uclibc-
+  kernel_vers: 4.19.56
+  kernel_dir: v4.x
+  kernel_arch: sh
+  config_file: config.sh2eb
+  qemu_kernel: kernel-sh2-j2.img
+  qemu_cmd: qemu-system-sh4eb -M j2 -m 256M -kernel kernel.img -initrd rootfs.img.xz -nographic
+
+sh4-le-no-gcc-13-kernel-4.19.56-shared-elf:
+  toolchain: toolchain-sh4-gcc-13.4.0-no-shared
+  gcc_prefix: sh4-openadk-linux-uclibc-
+  kernel_vers: 4.19.56
+  kernel_dir: v4.x
+  kernel_arch: sh
+  config_file: config.sh4
+  qemu_kernel: kernel-sh4.img
+  qemu_cmd: qemu-system-sh4 -M r2d -m 1024M -kernel kernel.img -initrd rootfs.img.xz -nographic -serial vc
+
+sh4-le-no-gcc-13-kernel-6.1.60-shared-elf:
+  toolchain: toolchain-sh4-gcc-13.4.0-no-shared
+  gcc_prefix: sh4-openadk-linux-uclibc-
+  kernel_vers: 6.1.60
+  kernel_dir: v6.x
+  kernel_arch: sh
+  config_file: config.sh4
+  qemu_kernel: kernel-sh4.img
+  qemu_cmd: qemu-system-sh4 -M r2d -m 1024M -kernel kernel.img -initrd rootfs.img.xz -nographic -serial vc
+
+sh4-le-npt-gcc-13-kernel-6.1.60-shared-elf:
+  toolchain: toolchain-sh4-gcc-13.5.0-npt-shared
+  gcc_prefix: sh4-openadk-linux-uclibc-
+  kernel_vers: 6.1.60
+  kernel_dir: v6.x
+  kernel_arch: sh
+  config_file: config.sh4_npt
+  qemu_kernel: kernel-sh4.img
+  qemu_cmd: qemu-system-sh4 -M r2d -m 1024M -kernel kernel.img -drive if=ide,format=raw,file=rootfs.ext2 -append root=/dev/sda -nographic -serial vc
+
+# leon3_generic kennt weder -initrd noch -append: das rootfs steckt im
+# Kernel-Image (cpio-Platzhalter, xz-gepackt), die Kommandozeile hat
+# mklinuximg beim Bau des Images eingebaut.
+sparc-leon3-npt-gcc-10-kernel-6.18.37-shared-elf:
+  toolchain: toolchain-sparc-v8-gcc-10.5.0-npt-shared-hard
+  gcc_prefix: sparc-openadk-linux-uclibc-
+  kernel_vers: 6.18.37
+  kernel_dir: v6.x
+  kernel_arch: sparc
+  config_file: config.sparc_nptl_leon3
+  qemu_kernel: kernel-sparc-leon3.img
+  qemu_cmd: qemu-system-sparc -monitor none -parallel none -net none -M leon3_generic -m 256 -kernel kernel.img -nographic
+
+sparc-v8-lt-gcc-10-kernel-4.19.56-shared-elf:
+  toolchain: toolchain-sparc-v8-gcc-10.5.0-npt-static
+  gcc_prefix: sparc-openadk-linux-uclibc-
+  kernel_vers: 4.19.56
+  kernel_dir: v4.x
+  kernel_arch: sparc
+  config_file: config.sparc_linuxthreads
+  qemu_kernel: kernel-sparc-smp.img
+  qemu_cmd: qemu-system-sparc -monitor none -parallel none -net none -M SS-20 -smp 4 -m 256 -kernel kernel.img  -initrd rootfs.img.xz -nographic
+
+sparc-v8-npt-gcc-10-kernel-4.19.56-shared-elf:
+  toolchain: toolchain-sparc-v8-gcc-10.5.0-npt-shared-hard
+  gcc_prefix: sparc-openadk-linux-uclibc-
+  kernel_vers: 4.19.56
+  kernel_dir: v4.x
+  kernel_arch: sparc
+  config_file: config.sparc_nptl
+  qemu_kernel: kernel-sparc.img
+  qemu_cmd: qemu-system-sparc -monitor none -parallel none -net none -M SS-20 -m 256 -kernel kernel.img  -initrd rootfs.img.xz -nographic
+
+sparc-v8-npt-gcc-10-kernel-6.5.10-shared-elf:
+  toolchain: toolchain-sparc-v8-gcc-10.5.0-npt-shared-hard
+  gcc_prefix: sparc-openadk-linux-uclibc-
+  kernel_vers: 6.5.10
+  kernel_dir: v6.x
+  kernel_arch: sparc
+  config_file: config.sparc_nptl-time64
+  qemu_kernel: kernel-sparc.img
+  qemu_cmd: qemu-system-sparc -monitor none -parallel none -net none -M SS-20 -m 256 -kernel kernel.img  -initrd rootfs.img.xz -nographic
+
+sparc64-no-gcc-10-kernel-4.19.56-static-elf:
+  toolchain: toolchain-sparc64-v9-gcc-10.5.0-no-static
+  gcc_prefix: sparc64-openadk-linux-uclibc-
+  kernel_vers: 4.19.56
+  kernel_dir: v4.x
+  kernel_arch: sparc64
+  config_file: config.sparc64
+  qemu_kernel: kernel-sparc64.img
+  qemu_cmd: qemu-system-sparc64 -M sun4u -m 1024M -nographic -kernel kernel.img -initrd rootfs.img.xz
+
+sparc64-no-gcc-10-kernel-6.5.10-static-elf:
+  toolchain: toolchain-sparc64-v9-gcc-10.5.0-no-static
+  gcc_prefix: sparc64-openadk-linux-uclibc-
+  kernel_vers: 6.5.10
+  kernel_dir: v6.x
+  kernel_arch: sparc64
+  config_file: config.sparc64
+  qemu_kernel: kernel-sparc64.img
+  qemu_cmd: qemu-system-sparc64 -M sun4u -m 1024M -nographic -kernel kernel.img -initrd rootfs.img.xz
+
+sparc64-npt-gcc-10-kernel-6.5.10-shared-elf:
+  toolchain: toolchain-sparc64-v9-gcc-10.5.0-npt-shared
+  gcc_prefix: sparc64-openadk-linux-uclibc-
+  kernel_vers: 6.5.10
+  kernel_dir: v6.x
+  kernel_arch: sparc64
+  config_file: config.sparc64_npt_shared
+  qemu_kernel: kernel-sparc64.img
+  qemu_cmd: qemu-system-sparc64 -M sun4u -m 1024M -nographic -kernel kernel.img -drive if=ide,format=raw,file=rootfs.ext2 -append "root=/dev/sda rw"
+
+sparc64-npt-gcc-10-kernel-6.5.10-static-elf:
+  toolchain: toolchain-sparc64-v9-gcc-10.5.0-npt-static
+  gcc_prefix: sparc64-openadk-linux-uclibc-
+  kernel_vers: 6.5.10
+  kernel_dir: v6.x
+  kernel_arch: sparc64
+  config_file: config.sparc64_npt
+  qemu_kernel: kernel-sparc64.img
+  qemu_cmd: qemu-system-sparc64 -M sun4u -m 1024M -nographic -kernel kernel.img -drive if=ide,format=raw,file=rootfs.ext2 -append "root=/dev/sda rw"
+
+tile-no-gcc-10-kernel-4.14.311-static-elf:
+  toolchain: toolchain-tilegx-gcc-10.5.0-no-static
+  gcc_prefix: tilegx-openadk-linux-uclibc-
+  kernel_vers: 4.14.311
+  kernel_dir: v4.x
+  kernel_arch: tile
+  config_file: config.tile
+  qemu_kernel: kernel-tile.img
+  qemu_cmd: qemu-system-tilegx -M tilegx -m 1G -nographic -kernel kernel.img -initrd rootfs.img.xz -append console=hvc0
+
+tile-npt-gcc-10-kernel-4.14.311-static-elf:
+  toolchain: toolchain-tilegx-gcc-10.5.0-npt-static
+  gcc_prefix: tilegx-openadk-linux-uclibc-
+  kernel_vers: 4.14.311
+  kernel_dir: v4.x
+  kernel_arch: tile
+  config_file: config.tile_npt
+  qemu_kernel: kernel-tile.img
+  qemu_cmd: qemu-system-tilegx -M tilegx -m 1G -nographic -kernel kernel.img -initrd rootfs.img.xz -append console=hvc0
+
+x86_64-npt-gcc-13-kernel-4.19.56-shared-elf:
+  toolchain: toolchain-x86_64-gcc-13.2.0-npt-shared
+  gcc_prefix: x86_64-openadk-linux-uclibc-
+  kernel_vers: 4.19.56
+  kernel_dir: v4.x
+  kernel_arch: x86_64
+  config_file: config.x86_64_shared
+  qemu_kernel: kernel-x86_64.img
+  qemu_cmd: qemu-system-x86_64 -machine accel=kvm:tcg -m 1G -smp 4 -append "console=ttyS0" -kernel kernel.img  -initrd rootfs.img.xz -nographic
+
+x86_64-npt-gcc-13-kernel-4.19.56-shared-vdso-elf:
+  toolchain: toolchain-x86_64-gcc-13.2.0-npt-shared
+  gcc_prefix: x86_64-openadk-linux-uclibc-
+  kernel_vers: 4.19.56
+  kernel_dir: v4.x
+  kernel_arch: x86_64
+  config_file: config.x86_64_shared_vdso
+  qemu_kernel: kernel-x86_64.img
+  qemu_cmd: qemu-system-x86_64 -machine accel=kvm:tcg -m 1G -smp 4 -append "console=ttyS0" -kernel kernel.img  -initrd rootfs.img.xz -nographic
+
+# de233_fpu: xtensa mit FPU fuer float und double, also auch FMA.
+# gcc erzeugt dafuer erst ab 17 (Max Filippovs DFPU-Unterstuetzung) FPU-
+# Befehle fuer double; mit gcc 13 laufen add/sub/mul ueber libgcc, die
+# weder Rundungsmodi noch Ausnahme-Flags kennen. Toolchain und Kernel
+# sind kernspezifisch, beide fuer de233_fpu gebaut.
+xtensa-le-hf-npt-gcc-17-kernel-6.5.10-shared-elf:
+  toolchain: toolchain-xtensa-de233_fpu-gcc-17-pre-npt-shared
+  gcc_prefix: xtensa-openadk-linux-uclibc-
+  kernel_vers: 6.5.10
+  kernel_dir: v6.x
+  kernel_arch: xtensa
+  config_file: config.xtensa_hf
+  qemu_kernel: kernel-xtensa-fpu.img
+  qemu_cmd: qemu-system-xtensa -M kc705 -cpu de233_fpu -m 128M -monitor null -nographic -kernel kernel.img
+
+xtensa-le-lt-gcc-12-kernel-4.19.56-static-nommu-flat:
+  toolchain: toolchain-xtensa-dc233c-gcc-12.3.0-lt-static-nommu-flat
+  gcc_prefix: xtensa-buildroot-uclinux-uclibc-
+  kernel_vers: 4.19.56
+  kernel_dir: v4.x
+  kernel_arch: xtensa
+  config_file: config.xtensa
+  qemu_kernel: kernel-xtensa-nommu.img
+  qemu_cmd: qemu-system-xtensa -M lx60 -cpu dc233c -m 256 -monitor null -nographic -kernel kernel.img
+
+#
+# mit -pflash soll man ein flash device im qemu erzeugen können, bis jetzt konnt ich das aber nicht zu laufen bringen
+# darum erstmal der cpio hack
+# qemu-system-xtensa -M lx200 -cpu dc233c -monitor null -nographic -kernel kernel.img  -pflash  rootfs.squash -m 128M
+#
+xtensa-le-npt-gcc-13-kernel-4.19.56-shared-elf-sfp:
+  toolchain: toolchain-xtensa-dc233c-gcc-13.4.0-npt-shared-windowed-sfp
+  gcc_prefix: xtensa-openadk-linux-uclibc-
+  kernel_vers: 4.19.56
+  kernel_dir: v4.x
+  kernel_arch: xtensa
+  config_file: config.xtensa_mmu
+  qemu_kernel: kernel-xtensa.img
+  qemu_cmd: qemu-system-xtensa -M lx200 -cpu dc233c -m 128M  -monitor null -nographic -kernel kernel.img
+
+#
+# mit -pflash soll man ein flash device im qemu erzeugen können, bis jetzt konnt ich das aber nicht zu laufen bringen
+# darum erstmal der cpio hack
+# qemu-system-xtensa -M lx200 -cpu dc233c -monitor null -nographic -kernel kernel.img  -pflash  rootfs.squash -m 128M
+#
+xtensa-le-npt-gcc-13-kernel-4.19.56-shared-elf:
+  toolchain: toolchain-xtensa-dc233c-gcc-13.2.0-npt-shared
+  gcc_prefix: xtensa-openadk-linux-uclibc-
+  kernel_vers: 4.19.56
+  kernel_dir: v4.x
+  kernel_arch: xtensa
+  config_file: config.xtensa_mmu
+  qemu_kernel: kernel-xtensa.img
+  qemu_cmd: qemu-system-xtensa -M lx200 -cpu dc233c -m 128M  -monitor null -nographic -kernel kernel.img
