@@ -46,7 +46,11 @@ button:focus-visible,input:focus-visible,a:focus-visible { outline:2px solid var
 .infra .ic { color:var(--warn) } .running .ic { color:var(--run) } .queued { opacity:.55 }
 td button.new { background:var(--bad); color:#fff } td button.new .ic { color:#fff }
 dialog { background:var(--surface); color:inherit; border:1px solid var(--line); border-radius:10px;
-  width:min(720px,94vw); max-height:86vh; padding:18px } dialog::backdrop { background:rgba(0,0,0,.45) }
+  width:min(960px,94vw); max-height:86vh; padding:18px } dialog::backdrop { background:rgba(0,0,0,.45) }
+pre { font:12px/1.4 ui-monospace,monospace; background:var(--page); padding:10px; border-radius:6px;
+  max-height:46vh; overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere; margin:12px 0 0 }
+.link { font:inherit; background:none; border:0; padding:0; color:inherit; cursor:pointer; text-align:left; overflow-wrap:anywhere }
+.link:hover { text-decoration:underline }
 dialog button { font:inherit; padding:4px 12px }
 @media (max-width:640px) { tbody th { max-width:46vw; overflow:hidden; text-overflow:ellipsis } }
 </style>
@@ -56,7 +60,8 @@ dialog button { font:inherit; padding:4px 12px }
 <a class="muted" href="status.json">status.json</a></header>
 <section id="round" aria-live="off"></section>
 <div class="cols"><section><h2>Neu rot</h2><ul id="new"></ul></section>
-<section><h2>Läuft gerade</h2><ul id="running"></ul></section></div>
+<section><h2>Läuft gerade</h2><ul id="running"></ul></section>
+<section><h2>Zuletzt fertig</h2><ul id="recent"></ul></section></div>
 <section><h2>Alle Targets</h2>
 <div class="controls"><input type="search" id="filter" placeholder="Target filtern" aria-label="Target filtern">
 <label><input type="checkbox" id="odd"> nur mit Rot in einer der Runden</label>
@@ -72,7 +77,7 @@ const WORD = {pass:"grün", tests:"Tests rot", suite:"Suite nicht durchgelaufen"
 const PHASE = {infos:"vorbereiten", build:"baut uClibc-ng", rootfs:"baut Testsuite und Rootfs",
   devel_pack:"packt Devel-Package", cpio:"schreibt Rootfs ins Kernel-Image", qemu:"testet in qemu"};
 const $ = id => document.getElementById(id);
-let data = null;
+let data = null, open = null;   // open: [Target, Runden-id] im Dialog
 
 // Alles über textContent: Commit-Titel und Testnamen sind fremder Text.
 function el(tag, attrs, ...kids) {
@@ -91,26 +96,52 @@ const label = e => e.status === "tests" ? e.counts[1] : e.status === "suite" ? "
 const commit = (repo, c) => el("div", {}, el("a", {class:"mono", href:`https://github.com/lordrasmus/${repo}/commit/${c.sha}`},
   c.sha.slice(0, 9)), " " + c.subject);
 
+const step = e => e.phase === "qemu" && e.test
+  ? `${e.test}, ${e.done}${e.total ? " von " + e.total : ""}${e.fails.length ? `, ${e.fails.length} rot` : ""}` : PHASE[e.phase] || e.phase;
+
+async function text(url) {
+  const res = await fetch(url + "?" + Date.now(), {cache:"no-store"});
+  if (!res.ok) throw new Error("HTTP " + res.status);
+  return res;
+}
+// Laufend: letzte Zeilen aus live.json, bei jedem Laden neu. Fertig: das ganze Log.
+async function showLog(name, e) {
+  const pre = $("log"), key = open + "", end = pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 30;
+  let t;
+  try {
+    t = e.status === "running" ? ((await (await text("live.json")).json())[name] || []).join("\n") : await (await text(e.log)).text();
+  } catch (x) { t = "Log noch nicht da: " + x.message; }
+  if (open + "" !== key) return;
+  pre.textContent = t.replace(/\x1b\[[0-9;]*m/g, "") || "noch keine Ausgabe";
+  if (end) pre.scrollTop = pre.scrollHeight;
+}
 function detail(name, round, e) {
-  const d = $("detail");
+  const d = $("detail"), same = open + "" === [name, round.id] + "", old = same && $("log");
+  open = [name, round.id];
+  const pre = e.status === "running" || e.log ? old || el("pre", {id:"log", tabindex:"0"}, "lädt …") : null;
   const list = (title, items) => items && items.length
     ? el("div", {}, el("h2", {style:"margin-top:12px"}, title), el("ul", {}, ...items.map(t => el("li", {class:"mono"}, t)))) : null;
-  d.replaceChildren(el("h2", {}, name),
+  const pos = old ? old.scrollTop : 0;
+  d.replaceChildren(...[el("h2", {}, name),
     el("div", {class:kind(e)}, el("span", {class:"ic"}, icon(e)), " " + WORD[e.status] +
       (e.counts ? ` (${e.counts[0]} pass, ${e.counts[1]} fail, ${e.counts[2]} skip)` : "") +
       (e.seconds ? `, ${min(e.seconds)}` : "")),
+    e.status === "running" ? el("div", {class:"muted"}, step(e)) : null,
     e.reason ? el("div", {class:"muted"}, e.reason) : null,
     el("div", {style:"margin-top:10px"}, commit("uclibc-ng", round.uclibc), commit("uclibc-ng-test", round.test)),
-    list("Neu rot", e.status === "tests" ? e.new : null), list("Alle Fehler", e.fails),
+    list("Neu rot", e.status === "tests" ? e.new : null), list("Alle Fehler", e.fails), pre,
     el("div", {style:"margin-top:14px;display:flex;gap:14px;align-items:center"},
-      e.log ? el("a", {href:e.log}, "Log ansehen") : null, el("button", {onclick:() => d.close()}, "Schließen")));
-  d.showModal();
+      e.log ? el("a", {href:e.log}, "Log einzeln öffnen") : null, el("button", {onclick:() => d.close()}, "Schließen"))].filter(Boolean));
+  if (old) old.scrollTop = pos;     // Umhängen setzt die Position zurück
+  if (!d.open) d.showModal();
+  if (pre && !(same && e.status !== "running" && d.dataset.done === e.log)) showLog(name, e);
+  d.dataset.done = e.status === "running" ? "" : e.log || "";
 }
 
 function draw() {
   const rounds = data.rounds, r = rounds[0], now = Date.now() / 1000, age = now - data.updated;
   const stale = r && r.state === "running" && age > 180;
-  $("updated").textContent = stale ? `Keine Meldung seit ${min(age)}, der Lauf hängt vielleicht` : "Stand " + when(data.updated);
+  $("updated").textContent = stale ? `Keine Meldung seit ${min(age)}, der Lauf hängt vielleicht` : `Stand ${new Date(data.updated * 1000).toLocaleTimeString("de-DE")}` + (data.load != null ? `, Last ${data.load}` : "");
   $("updated").className = stale ? "stale" : "muted";
   if (!r) return;
   const all = Object.entries(r.targets), n = k => all.filter(([, e]) => kind(e) === k).length;
@@ -131,10 +162,20 @@ function draw() {
     ...(noBase ? [el("li", {class:"muted"}, `${noBase} rote Targets ohne früheres Ergebnis zum Vergleichen`)] : []),
     ...(!fresh.length && !noBase ? [el("li", {class:"muted"}, "nichts")] : []));
   const run = all.filter(([, e]) => e.status === "running").sort((a, b) => a[1].since - b[1].since);
-  $("running").replaceChildren(...run.map(([t, e]) => el("li", {class:"row"}, el("span", {}, t),
-      el("span", {class:"muted"}, `${PHASE[e.phase] || e.phase}, ${min(now - e.since)}`))),
+  $("running").replaceChildren(...run.map(([t, e]) => el("li", {}, el("div", {class:"row"},
+      el("button", {class:"link", onclick:() => detail(t, r, e)}, t), el("span", {class:"muted"}, min(now - e.since))),
+      el("div", {class:"mono muted"}, step(e)))),
     ...(run.length ? [] : [el("li", {class:"muted"}, "nichts")]));
+  const last = all.filter(([, e]) => e.at).sort((a, b) => b[1].at - a[1].at).slice(0, 30);
+  $("recent").replaceChildren(...last.map(([t, e]) => el("li", {class:"row " + kind(e)},
+      el("span", {style:"display:flex;gap:6px"}, el("span", {class:"ic"}, icon(e)), el("button", {class:"link", onclick:() => detail(t, r, e)}, t)),
+      el("span", {class:"muted"}, `${label(e) ? label(e) + ", " : ""}${when(e.at).slice(-5)}`))),
+    ...(last.length ? [] : [el("li", {class:"muted"}, "nichts")]));
   grid();
+  if (open) {
+    const o = rounds.find(x => x.id === open[1]);
+    if (o && o.targets[open[0]]) detail(open[0], o, o.targets[open[0]]);
+  }
 }
 
 function grid() {
@@ -157,9 +198,7 @@ function grid() {
 
 async function load() {
   try {
-    const res = await fetch("status.json?" + Date.now(), {cache:"no-store"});
-    if (!res.ok) throw new Error("HTTP " + res.status);
-    data = await res.json();
+    data = await (await text("status.json")).json();
     draw();
   } catch (e) {
     $("updated").textContent = "status.json nicht lesbar: " + e.message;
@@ -168,6 +207,7 @@ async function load() {
 }
 $("filter").oninput = $("odd").onchange = () => data && grid();
 load();
-setInterval(load, 20000);
+setInterval(load, 5000);
+$("detail").onclose = () => open = null;
 </script>
 </body></html>

@@ -92,9 +92,9 @@ def main():
             for name, p in list(running.items()):
                 if p.poll() is None:
                     try:
-                        state.running(name, (out(name) / "phase").read_text())
+                        state.running(name, (out(name) / "phase").read_text(), out(name))
                     except OSError:
-                        state.running(name, "vorbereiten")
+                        state.running(name, "vorbereiten", out(name))
                     continue
                 del running[name]
                 f = out(name) / "result.json"
@@ -107,8 +107,7 @@ def main():
                 state.finished(r, out(name))
                 print(f"[{len(results)}/{total}] {r['status'].upper():6} {name}"
                       f" {r['total_seconds'] // 60} min {r['reason'] or ''}", flush=True)
-            if time.monotonic() - state.last_publish >= 20:
-                state.publish()
+            state.publish()
             time.sleep(1)
     except KeyboardInterrupt:
         # run_target beendet auf SIGTERM seinen ganzen Prozessbaum samt qemu

@@ -52,11 +52,17 @@ class StateTest(unittest.TestCase):
         s = State(self.root, U, T, ["x", "y"], False)
         s.finished(result("x", "pass", a="PASS"), self.root)
         s.round["id"] = "0"
-        s.publish()
+        s.publish(True)
         for f in (self.root / "rounds").glob("2*.json"):
             f.unlink()
         old = State(self.root, U, T, ["x"], False).old[0]
         self.assertEqual((old["state"], list(old["targets"])), ("aborted", ["x"]))
+
+
+    def test_fortschritt(self):
+        from ci_state import progress
+        p = progress(".... PASS a\n.... FAIL b\n.... SKIP c\nRUN tst-d\n")
+        self.assertEqual(p, {"test": "tst-d", "done": 3, "fails": ["b"]})
 
 
 if __name__ == "__main__":

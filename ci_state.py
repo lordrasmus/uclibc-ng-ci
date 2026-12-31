@@ -6,13 +6,19 @@ status.json:
             uclibc/test je {sha, subject}, targets {name: Eintrag}
   Eintrag   status: queued|running|pass|tests|suite|build|rootfs|infra
             phase/since (nur running), counts [pass, fail, skip], fails, reason,
-            seconds, log (Dateiname neben status.json, nur bei Rot)
+            seconds, at (fertig um), log (Dateiname neben status.json)
+            in qemu dazu test (läuft gerade), done, total (aus der letzten
+            Runde) und fails (bisher)
+  load      Last des Rechners
+live.json: {Target: die letzten Zeilen des laufenden Schritts}
             new: bei Rot, was gegenüber dem letzten Ergebnis neu ist
                  (Testnamen, oder [status]); [] = genauso rot wie vorher,
                  fehlt = kein Vergleich möglich
             fixed: true, wenn das letzte Ergebnis rot war und dieses grün ist
 """
 import json
+import os
+import re
 import subprocess
 import sys
 import time
@@ -20,12 +26,32 @@ from pathlib import Path
 
 RED = ("tests", "suite", "build", "rootfs")
 KEEP = 12
+INTERVAL = 10     # s zwischen zwei Meldungen an den Server
 
 
 def write_json(path, data):
     part = path.with_name(path.name + ".part")
     part.write_text(json.dumps(data, ensure_ascii=False, separators=(",", ":")) + "\n")
     part.rename(path)
+
+
+def tail(path, size):
+    try:
+        with open(path, "rb") as f:
+            f.seek(0, 2)
+            f.seek(max(0, f.tell() - size))
+            return f.read().decode("utf-8", "replace")
+    except OSError:
+        return ""
+
+
+def progress(log):
+    """Aktueller Test, Zahl der fertigen und Namen der roten Tests bis hierher."""
+    text = re.sub(r"\x1b\[[0-9;]*m", "", log)
+    done = re.findall(r"^[ .]*(PASS|FAIL|SKIP) +(\S+)", text, re.M)
+    run = re.findall(r"^[ .]*RUN +(\S+)", text, re.M)
+    return {"test": run[-1] if run else "", "done": len(done),
+            "fails": [n for s, n in done if s == "FAIL"]}
 
 
 def compare(entry, before):
@@ -58,9 +84,13 @@ class State:
         now = int(time.time())
         self.round = {"id": time.strftime("%Y%m%d-%H%M%S", time.localtime(now)),
                       "state": "running", "started": now, "uclibc": uclibc, "test": test,
+                      # Logs heißen nach diesem Platz, so überschreiben sie auf dem
+                      # Server die der Runde, die gerade aus der Liste fällt.
+                      "slot": (self.old[0].get("slot", 0) + 1) % KEEP if self.old else 0,
                       "targets": {t: {"status": "queued"} for t in targets}}
         self.last_publish = 0
-        self.status_upload = None
+        self.uploading = {}
+        self.outs = {}
         self.publish(True)
 
     @staticmethod
@@ -77,25 +107,45 @@ class State:
                 return e
         return None
 
-    def running(self, target, phase):
+    def running(self, target, phase, out):
+        self.outs[target] = out
         e = self.round["targets"][target]
         if e.get("phase") != phase:
             self.round["targets"][target] = {"status": "running", "phase": phase,
                                              "since": e.get("since", int(time.time()))}
 
+    def observe(self):
+        """Fortschritt und letzte Zeilen der laufenden Targets."""
+        live = {}
+        for target, out in self.outs.items():
+            e = self.round["targets"][target]
+            if e["phase"] == "qemu":
+                log = tail(out / "src" / "log.txt", 1 << 20)
+                e.update(progress(log))
+                before = self.before(target)
+                if before and "counts" in before:
+                    e["total"] = sum(before["counts"])
+            else:
+                log = tail(out / f"{e['phase']}.log", 8192)
+            live[target] = [x[:300] for x in log[-8192:].splitlines()[-30:]]
+        return live
+
     def finished(self, result, out):
-        e = {"status": result["status"], "seconds": result["total_seconds"]}
+        self.outs.pop(result["target"], None)
+        e = {"status": result["status"], "seconds": result["total_seconds"],
+             "at": int(time.time())}
         if result["reason"]:
             e["reason"] = result["reason"]
         if "counts" in result:
             e["counts"] = [result["counts"][k] for k in ("PASS", "FAIL", "SKIP")]
             e["fails"] = [n for n, t in result["tests"].items() if t[0] == "FAIL"]
         compare(e, self.before(result["target"]))
-        if e["status"] in RED:
-            log = out / {"build": "build.log", "rootfs": "rootfs.log"}.get(e["status"], "guest.log")
-            if log.exists():
-                e["log"] = f"{result['target']}--{out.name}--{log.name}"
+        first = {"build": "build.log", "rootfs": "rootfs.log"}.get(e["status"], "guest.log")
+        for log in (out / first, out / "qemu.log", out / "rootfs.log", out / "build.log"):
+            if log.exists() and log.stat().st_size:
+                e["log"] = f"{self.round['slot']:02d}-{result['target']}.log"
                 self.send(log, e["log"])
+                break
         self.round["targets"][result["target"]] = e
         self.publish()
 
@@ -109,19 +159,25 @@ class State:
                 p.kill()
 
     def publish(self, now=False):
-        """Schreibt den Stand; auf den Server höchstens alle 20 s."""
+        """Schreibt den Stand; auf den Server höchstens alle INTERVAL s."""
+        if not now and time.monotonic() - self.last_publish < INTERVAL:
+            return
+        self.last_publish = time.monotonic()
+        live = self.observe()
         write_json(self.rounds / f"{self.round['id']}.json", self.round)
         status = self.root / "status.json"
-        write_json(status, {"updated": int(time.time()), "rounds": [self.round] + self.old})
-        if now or time.monotonic() - self.last_publish >= 20:
-            self.last_publish = time.monotonic()
+        write_json(status, {"updated": int(time.time()), "load": round(os.getloadavg()[0]),
+                            "rounds": [self.round] + self.old})
+        write_json(self.root / "live.json", live)
+        for name in ("status.json", "live.json"):
             # Nie zwei zugleich: ein verspäteter Versuch würde den neueren
             # Stand auf dem Server überschreiben.
-            if self.status_upload and self.status_upload.poll() is None:
+            p = self.uploading.get(name)
+            if p and p.poll() is None:
                 if not now:
-                    return
-                self.status_upload.wait()
-            self.status_upload = self.send(status, "status.json")
+                    continue
+                p.wait()
+            self.uploading[name] = self.send(self.root / name, name)
 
     def send(self, path, name):
         if not self.upload:
