@@ -8,10 +8,10 @@ on:
   workflow_dispatch:
     inputs:
       uclibc:
-        description: uClibc-ng, SHA oder origin/<branch>
+        description: uClibc-ng, volle SHA oder origin/<branch>
         default: origin/master
       test:
-        description: Testsuite, SHA oder origin/<branch>
+        description: Testsuite, volle SHA oder origin/<branch>
         default: origin/master
       targets:
         description: Targets mit Leerzeichen getrennt, leer = alle
@@ -31,12 +31,22 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Quellen holen
+        env:
+          UCLIBC: ${{ inputs.uclibc }}
+          TEST: ${{ inputs.test }}
         run: |
-          for r in uclibc-ng uclibc-ng-test; do
-            d=/home/runner/uclibc-ci/$r
-            [ -d "$d/.git" ] || git clone -q "https://github.com/lordrasmus/$r.git" "$d"
+          # Eine volle SHA eigens holen und unter refs/ci/ festhalten: nach einem
+          # Force-Push hängt sie an keinem Branch mehr.
+          holen() {
+            d=/home/runner/uclibc-ci/$1
+            [ -d "$d/.git" ] || git clone -q "https://github.com/lordrasmus/$1.git" "$d"
             git -C "$d" fetch -q --prune origin
-          done
+            if [[ $2 =~ ^[0-9a-f]{40}$ ]]; then
+              git -C "$d" fetch -q origin "$2:refs/ci/$2"
+            fi
+          }
+          holen uclibc-ng "$UCLIBC"
+          holen uclibc-ng-test "$TEST"
       - name: Targets
         env:
           GITHUB_TOKEN: ${{ github.token }}
