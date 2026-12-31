@@ -1,4 +1,5 @@
 import contextlib
+import fcntl
 import io
 import json
 import os
@@ -275,6 +276,16 @@ class SchedulerTest(unittest.TestCase):
         self.push("uclibc-ng", "hängt", {"arm-1": {"sleep": 60}})
         e = self.settle(1)["targets"]["arm-1"]
         self.assertEqual((e["status"], e["reason"]), ("infra", "hing und wurde abgebrochen"))
+
+    def test_sperre_ohne_pid(self):
+        self.assertIsNone(holder(self.base))
+        with open(self.base / ".lock", "w") as f:
+            self.assertIsNone(holder(self.base))
+            fcntl.flock(f, fcntl.LOCK_EX)
+            self.assertEqual(holder(self.base), 0)      # lebt, auch ohne PID
+            f.write("12")
+            f.flush()
+            self.assertEqual(holder(self.base), 12)
 
 if __name__ == "__main__":
     unittest.main()

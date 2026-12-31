@@ -71,15 +71,16 @@ class Config:
 
 
 def holder(out):
-    """PID des run_target, das in out arbeitet, sonst None. Es hält dort bis zu
-    seinem Ende eine Sperre, die der Kernel freigibt, egal wie es stirbt."""
+    """PID des run_target, das in out arbeitet, sonst None; 0, wenn es sie noch
+    nicht eingetragen hat. Es hält dort bis zu seinem Ende eine Sperre, die der
+    Kernel freigibt, egal wie es stirbt."""
     try:
         with open(Path(out) / ".lock") as f:
             try:
                 fcntl.flock(f, fcntl.LOCK_SH | fcntl.LOCK_NB)
                 return None
             except BlockingIOError:
-                return int(f.read() or 0) or None
+                return int(f.read() or 0)
     except (OSError, ValueError):
         return None
 
@@ -477,7 +478,7 @@ class Scheduler:
                 return True
             del self.children[j["id"]]
             return False
-        return bool(holder(j["out"])) or (time.time() - j["started"] < self.cfg.start_grace
+        return holder(j["out"]) is not None or (time.time() - j["started"] < self.cfg.start_grace
                                           and not (Path(j["out"]) / "result.json").exists())
 
     def kill(self, j, sig=signal.SIGTERM):
