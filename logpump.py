@@ -19,8 +19,15 @@ def http_post(key):
 
     def post(name, offset, data):
         mac = hmac.new(key.encode(), f"{name}\n{offset}\n".encode() + data, hashlib.sha256)
-        return session.post(URL, params={"name": name, "offset": offset}, data=data,
-                            headers={"X-Key": mac.hexdigest()}, timeout=60).status_code
+        for last in (False, True):
+            try:
+                return session.post(URL, params={"name": name, "offset": offset}, data=data,
+                                    headers={"X-Key": mac.hexdigest()}, timeout=60).status_code
+            except requests.ConnectionError:
+                # Meist hat nur der Server die ruhende Verbindung geschlossen.
+                # Kam der erste Versuch doch an, antwortet er jetzt mit 409.
+                if last:
+                    raise
     return post
 
 
