@@ -1,4 +1,6 @@
+import io
 import sys
+import tarfile
 import tempfile
 import time
 import unittest
@@ -20,15 +22,20 @@ class PacksTest(unittest.TestCase):
 
     def pack(self, target, seq):
         f = self.base / "devel_packs" / f"devel_pack_{target}.tar"
-        f.write_text("x")
+        with tarfile.open(f, "w") as tar:
+            data = f"rootfs {target} {seq}".encode()
+            m = tarfile.TarInfo(f"devel_pack_{target}/files/rootfs.img.xz")
+            m.size = len(data)
+            tar.addfile(m, io.BytesIO(data))
         f.with_name(f.name + ".seq").write_text(str(seq))
 
     def run_all(self, code="", want=("t1", "t2")):
-        """Namen, die hochgeladen wurden."""
+        """Pakete, die hochgeladen wurden; die Rootfs stehen in self.rootfs."""
         seen = self.base / "seen"
         seen.write_text("")
         p = packs.Packs(self.base, "k", [sys.executable, "-c", "import sys,os;"
-                        f"open({str(seen)!r},'a').write(sys.argv[1][-6:-4]+os.environ['UPLOAD_KEY']+' ');" + code])
+                        f"open({str(seen)!r},'a').write('|'.join(sys.argv[2:]+[open(sys.argv[1]).read()]"
+                        "if sys.argv[2:] else [sys.argv[1][-6:-4]+os.environ['UPLOAD_KEY']])+chr(10));" + code])
         end = time.time() + 20
         while time.time() < end:
             p.last = -100
@@ -36,7 +43,9 @@ class PacksTest(unittest.TestCase):
             if not p.proc:
                 break
             time.sleep(0.01)
-        return seen.read_text().split(), p
+        lines = seen.read_text().splitlines()
+        self.rootfs = [x for x in lines if "|" in x]
+        return [x for x in lines if "|" not in x], p
 
     def test_nur_neuer_uclibc_stand(self):
         self.pack("t1", 1)
@@ -67,6 +76,20 @@ class PacksTest(unittest.TestCase):
         seen, p = self.run_all("sys.exit('t1' in sys.argv[1])")
         self.assertEqual(seen, ["t1k", "t2k"])
         self.assertEqual(list(p.failed), ["devel_pack_t1.tar"])
+
+    def test_rootfs_nach_jeder_runde(self):
+        self.pack("t1", 1)
+        self.run_all()
+        self.assertEqual(self.rootfs, ["ci|rootfs-t1.img.xz|rootfs t1 1"])
+        self.run_all()
+        self.assertEqual(self.rootfs, [])
+        self.pack("t1", 2)          # nur das Test-Repo war neu
+        self.assertEqual(self.run_all()[0], [])
+        self.assertEqual(self.rootfs, ["ci|rootfs-t1.img.xz|rootfs t1 2"])
+        self.pack("t1", 3)
+        (self.base / "devel_packs/devel_pack_t1.tar").write_text("kaputt")
+        seen, p = self.run_all()
+        self.assertEqual((seen, self.rootfs, list(p.failed)), (["t1k"], [], ["rootfs-t1.img.xz"]))
 
     def test_ohne_schluessel(self):
         self.pack("t1", 1)

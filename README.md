@@ -12,8 +12,8 @@ CI für uClibc-ng. Getestet wird immer ein festes Paar aus uClibc-ng und
   Neue Fassungen dieses Repos holt er sich selbst, wenn deren Tests laufen.
 - Ändert sich nur eine Config, `targets.yml`, eine Toolchain oder ein Kernel-Image, läuft eine Runde
   mit den betroffenen Targets, sobald sich zehn Minuten nichts mehr daran tut und keine andere läuft.
-- Die Devel-Packages für `uc_devel -d` lädt der Dienst bei jedem neuen Stand hoch
-  (`packs.py`).
+- Die Devel-Packages für `uc_devel -d` lädt der Dienst bei jedem neuen Stand hoch,
+  das Rootfs nach jeder Runde auch einzeln (`ci/rootfs-<target>.img.xz`), siehe `packs.py`.
 - Pushes melden GitHub-Webhooks (nur Ereignis `push`, in uclibc-ng, uclibc-ng-test, uclibc-ng-ci,
   toolchains und uclibc-ng-qemu-imgs) an `web/hook.php`. Der letzte Stand je Repo steht in
   <https://uclibc-ng.tangotanzen.de/ci/pushes.json>. Der Dienst

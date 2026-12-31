@@ -271,6 +271,7 @@ async function showTarget(name) {
       ...row("Toolchain", file(`${RAW}toolchains/main/${c.toolchain}.tar.xz`, c.toolchain + ".tar.xz")),
       ...row("Kernel-Image", file(img + c.qemu_kernel, c.qemu_kernel)),
       ...row("Kernel .config", text(img + kconf, kconf)),
+      ...row("Rootfs", file(`rootfs-${name}.img.xz`, `rootfs-${name}.img.xz`), el("div", {class:"muted"}, "aus der letzten Runde, mit Testsuite")),
       ...row("qemu", file(`${img}qemu-bin/${qemu}.xz`, qemu + ".xz")),
       ...row("Letztes Log", last ? el("button", {class:"link", onclick:() => { d.close(); detail(name, last, last.targets[name]); }},
         `${when(last.started)}, ${WORD[last.targets[name].status]}`) : "keins"),
