@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
   push:
     branches: [master]
-    paths: [web/**, logpump.py, .github/workflows/web.yml]
+    paths: [web/**, targets.yml, tools/targets_json.py, logpump.py, .github/workflows/web.yml]
 
 permissions:
   contents: read
@@ -21,7 +21,7 @@ jobs:
           UPLOAD_KEY: ${{ secrets.UPLOAD_KEY }}
         run: |
           [ -n "$UPLOAD_KEY" ] || { echo "::error::UPLOAD_KEY ist leer"; exit 1; }
-          pip install -q requests
+          pip install -q requests pyyaml
           # Der Server meldet einen falschen Schlüssel mit HTTP 200, deshalb
           # zählt nur, was danach wirklich dort liegt.
           date +%s > upload-check.txt
@@ -43,5 +43,8 @@ jobs:
           print(got); assert got == [200, 200, 200, 409, 403]
           E
           [ "$(curl -sSf --compressed -r 5- https://uclibc-ng.tangotanzen.de/ci/99-upload-check.log)" = drei ]
+          python3 tools/targets_json.py > targets.json
+          python3 tools/upload.py targets.json ci targets.json
+          curl -sSf "https://uclibc-ng.tangotanzen.de/ci/targets.json?$RANDOM" | cmp - targets.json
           python3 tools/upload.py web/index.html ci index.html
           curl -sSf "https://uclibc-ng.tangotanzen.de/ci/index.html?$RANDOM" | cmp - web/index.html

@@ -61,6 +61,11 @@ html:has(dialog[open]) { overflow:hidden; scrollbar-gutter:stable } dialog::back
 pre { font:12px/1.4 ui-monospace,monospace; background:var(--page); padding:10px; border-radius:6px;
   overflow:auto; overscroll-behavior:contain; white-space:pre-wrap; overflow-wrap:anywhere; margin:12px 0 }
 .step { white-space:pre-wrap }
+#target { width:min(820px,96vw); max-height:92vh; overflow:auto }
+.files { display:grid; grid-template-columns:auto 1fr; gap:6px 18px; margin:12px 0; align-items:baseline }
+.files dt { color:var(--muted) } .files dd { margin:0; overflow-wrap:anywhere }
+.files .link { text-decoration:underline } #target pre { margin:4px 0 }
+@media (max-width:640px) { .files { grid-template-columns:1fr; gap:0 } .files dd { margin-bottom:8px } }
 .prog { height:3px; margin-top:3px; border-radius:2px } .prog:has(i) { background:var(--soft) }
 .prog i { display:block; height:100%; border-radius:2px; background:var(--run) }
 .link { font:inherit; background:none; border:0; padding:0; color:inherit; cursor:pointer; text-align:left; overflow-wrap:anywhere }
@@ -87,6 +92,7 @@ dialog button,#more { font:inherit; padding:4px 12px }
 <dialog id="detail"><div id="info"></div><pre id="log" tabindex="0"></pre>
 <div class="foot"><button id="close">Schließen</button><a id="raw">Log einzeln öffnen</a>
 <span id="follow" class="muted"></span><span id="lognote" class="stale"></span></div></dialog>
+<dialog id="target"></dialog>
 </main>
 <script>
 "use strict";
@@ -195,7 +201,7 @@ function info(name, round, e) {
   open.running = e.status === "running"; open.log = e.log;
   const at = rounds().findIndex(x => x.id === round.id);
   if (at >= LOGS) open.log = null;     // Platz ist wieder vergeben
-  $("info").replaceChildren(...[el("h2", {}, name),
+  $("info").replaceChildren(...[el("h2", {}, el("button", {class:"link", title:"Dateien und Angaben zum Target", onclick:() => showTarget(name)}, name)),
     el("div", {class:kind(e)}, el("span", {class:"ic"}, icon(e)), " " + WORD[e.status] +
       (e.counts ? ` (${e.counts[0]} pass, ${e.counts[1]} fail, ${e.counts[2]} skip${e.total > e.counts[0] + e.counts[1] + e.counts[2] ? `, ${e.total - e.counts[0] - e.counts[1] - e.counts[2]} ohne Ergebnis` : ""})` : "") +
       (e.seconds ? `, ${min(e.seconds)}` : "") + (open.running ? ": " + step(e) : "")),
@@ -222,6 +228,55 @@ function detail(name, round, e) {
   $("detail").showModal();
   $("log").focus();                // Pfeile, Bild auf/ab, Pos1, Ende gehen ans Log
   pull();
+}
+
+// Dateien und Angaben zu einem Target, immer der aktuelle Stand der Repos.
+const RAW = "https://raw.githubusercontent.com/lordrasmus/";
+let targets = null;              // targets.yml als JSON
+// Textdateien zeigt der Browser sonst nur an, statt sie zu speichern.
+async function save(ev, url, name) {
+  const b = ev.target, text = b.textContent;
+  b.disabled = true;
+  try {
+    const res = await fetch(url);
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    const a = el("a", {href:URL.createObjectURL(await res.blob()), download:name});
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+    b.textContent = text;
+  } catch (x) { b.textContent = `${name} nicht ladbar: ${x.message}`; }
+  b.disabled = false;
+}
+async function showTarget(name) {
+  const d = $("target"), close = () => el("div", {class:"foot"}, el("button", {onclick:() => d.close()}, "Schließen"));
+  const show = (...x) => d.replaceChildren(el("h2", {}, name), ...x, close());
+  show(el("p", {class:"muted"}, "lädt …"));
+  d.showModal();
+  try {
+    if (!targets) {
+      const res = await fetch("targets.json", {cache:"no-cache"});
+      if (!res.ok) throw new Error("HTTP " + res.status);
+      targets = await res.json();
+    }
+  } catch (x) { return show(el("p", {class:"stale"}, "targets.json nicht lesbar: " + x.message)); }
+  const c = targets[name];
+  if (!c) return show(el("p", {}, "Dieses Target gibt es in targets.yml nicht mehr."));
+  const kconf = c.qemu_kernel.replace(/\.img$/, ".config"), qemu = c.qemu_cmd.split(" ")[0];
+  const pack = `devel_pack_${name}.tar`, img = RAW + "uclibc-ng-qemu-imgs/main/";
+  const file = (url, text) => el("a", {class:"mono", href:url}, text);
+  const text = (url, name) => el("button", {class:"link mono", onclick:ev => save(ev, url, name)}, name);
+  const row = (k, ...v) => [el("dt", {}, k), el("dd", {}, ...v)];
+  show(el("dl", {class:"files"},
+      ...row("uClibc-ng .config", text(`${RAW}uclibc-ng-ci/master/configs/${c.config_file}`, c.config_file)),
+      ...row("Toolchain", file(`${RAW}toolchains/main/${c.toolchain}.tar.xz`, c.toolchain + ".tar.xz")),
+      ...row("Kernel-Image", file(img + c.qemu_kernel, c.qemu_kernel)),
+      ...row("Kernel .config", text(img + kconf, kconf)),
+      ...row("qemu", file(`${img}qemu-bin/${qemu}.xz`, qemu + ".xz")),
+      ...row("Devel-Package", file("../uploads/" + pack, pack), el("div", {class:"muted"}, "alles zusammen, oder ", el("code", {}, "uc_devel -d " + name))),
+      ...row("Kernel", `${c.kernel_vers}, ARCH=${c.kernel_arch}`),
+      ...row("gcc-Präfix", el("code", {}, c.gcc_prefix)),
+      ...row("qemu-Aufruf", el("pre", {}, c.qemu_cmd))),
+    el("p", {class:"muted"}, "Aktueller Stand der Repos. Eine ältere Runde kann mit anderen Fassungen gelaufen sein."));
 }
 
 const INPUT = {config:"Config", toolchain:"Toolchain", kernel:"Kernel-Image"};
@@ -349,7 +404,7 @@ function drawGrid(rounds) {
       ...["gesamt", "pass", "fail", "skip", "Dauer"].map(h => el("th", {class:"num", title:"letztes Ergebnis des Targets"}, h)), ...rounds.map(r =>
       el("th", {title:`${r.uclibc.subject}\nTestsuite: ${r.test.subject}${r.partial ? "\nNur geändert: " + partialText(r) : ""}`}, el("div", {class:"mono"}, r.uclibc.sha.slice(0, 7)),
         el("div", {class:"mono muted"}, r.test.sha.slice(0, 7)), ...when(r.started).split(", ").map(x => el("div", {class:"muted when"}, x)))))),
-    el("tbody", {}, ...names.map(t => el("tr", {}, el("th", {scope:"row", title:t}, t), ...numbers(t, rounds), ...rounds.map(r => {
+    el("tbody", {}, ...names.map(t => el("tr", {}, el("th", {scope:"row", title:t}, el("button", {class:"link", onclick:() => showTarget(t)}, t)), ...numbers(t, rounds), ...rounds.map(r => {
       const e = r.targets[t];
       if (!e) return el("td", {});
       return el("td", {}, el("button", {class:kind(e) + (isNew(e) ? " new" : ""), onclick:() => detail(t, r, e),
