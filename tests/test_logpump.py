@@ -50,6 +50,18 @@ class LogPumpTest(unittest.TestCase):
             self.assertEqual(server.bytes, len(want))       # nichts doppelt
             self.assertEqual(pump.logs, {})
 
+    def test_ein_fehler_haelt_andere_nicht_auf(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out, server = Path(tmp), Server()
+            (out / "build.log").write_bytes(b"a\n")
+            pump = LogPump(server.post)
+            pump.add("x", out)
+            pump.add("y", out)
+            server.fail = 1
+            with self.assertRaises(OSError):
+                pump.once()
+            self.assertEqual(list(server.files), ["y"])
+
     def test_datei_auf_dem_server_weg(self):
         with tempfile.TemporaryDirectory() as tmp:
             out, server = Path(tmp), Server()

@@ -55,10 +55,10 @@ class StateTest(unittest.TestCase):
         e = self.round("1d", result("x", "tests", a="FAIL", b="FAIL"))["x"]
         # a ist seit 1b rot, der kaputte Bau dazwischen ändert daran nichts
         self.assertEqual(e["new"], ["b"])
-        self.assertEqual([(g["round"], g["names"], g["good"]["round"]) for g in e["since"]],
+        self.assertEqual([(g["round"], g["names"], g["good"]["round"]) for g in e["red_since"]],
                          [("1d", ["b"], "1b"), ("1b", ["a"], "1a")])
         e = self.round("1e", result("y", "tests", a="FAIL"))["y"]
-        self.assertIsNone(e["since"][0]["good"])
+        self.assertIsNone(e["red_since"][0]["good"])
 
     def test_viele_runden(self):
         self.round("1000", result("x", "tests", a="FAIL"))
@@ -66,7 +66,7 @@ class StateTest(unittest.TestCase):
             e = self.round(f"{1000 + i}", result("y", "pass", a="PASS"))
         e = self.round("1099", result("x", "tests", a="FAIL"))["x"]
         s = json.loads((self.root / "status.json").read_text())
-        self.assertEqual((e["new"], e["since"][0]["round"]), ([], "1000"))
+        self.assertEqual((e["new"], e["red_since"][0]["round"]), ([], "1000"))
         self.assertEqual((len(s["rounds"]), len(s["older"]), s["older"][-1]), (12, 44, "1000"))
         self.assertEqual(s["rounds"][0]["slot"], 55 % 50)
 
@@ -80,6 +80,13 @@ class StateTest(unittest.TestCase):
         old = State(self.root, U, T, ["x"], False).old[0]
         self.assertEqual((old["state"], list(old["targets"])), ("aborted", ["x"]))
 
+
+    def test_abbruch_mit_laufendem_target(self):
+        s = State(self.root, U, T, ["x", "y"], False)
+        s.running("x", "build", self.root)
+        s.finish("aborted")
+        r = json.loads((self.root / "status.json").read_text())["rounds"][0]
+        self.assertEqual((r["state"], r["targets"]), ("aborted", {}))
 
     def test_fortschritt(self):
         from ci_state import progress

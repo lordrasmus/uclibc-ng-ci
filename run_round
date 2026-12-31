@@ -81,7 +81,10 @@ def main():
             if (todo and len(running) < args.parallel and time.monotonic() - last_start > 5
                     and (not args.max_load or os.getloadavg()[0] < args.max_load)):
                 name = todo.pop(0)
-                (out(name) / "phase").unlink(missing_ok=True)   # vom letzten Mal
+                # Vom letzten Mal: ein altes result.json gälte sonst als neues,
+                # wenn run_target ganz früh scheitert.
+                for old in ("phase", "result.json"):
+                    (out(name) / old).unlink(missing_ok=True)
                 running[name] = subprocess.Popen(
                     [sys.executable, str(ROOT / "run_target"), name, "--uclibc", uclibc,
                      "--test", test, "--uclibc-repo", args.uclibc_repo,

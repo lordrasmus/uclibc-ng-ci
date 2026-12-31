@@ -10,7 +10,7 @@ status.json:
             während des Laufs)
             in qemu dazu test (läuft gerade), done, total (aus der letzten
             Runde) und fails (bisher)
-            since: bei Rot, seit wann: Liste aus {names: Tests oder [status],
+            red_since: bei Rot, seit wann: Liste aus {names: Tests oder [status],
                  round, uclibc, test: erste rote Runde, good: {round, uclibc,
                  test} letzte grüne davor, oder null, wenn keine bekannt ist}
             new: bei Rot, was gegenüber dem letzten Ergebnis neu ist
@@ -87,7 +87,7 @@ def compare(entry, here, old, target):
         good = {"round": r["id"], "uclibc": r["uclibc"]["sha"], "test": r["test"]["sha"]}
         was = [] if last["status"] == "pass" else \
             last["fails"] if last["status"] == "tests" else [last["status"]]
-        known = {n: s for s in last.get("since", []) for n in s["names"]}
+        known = {n: s for s in last.get("red_since", []) for n in s["names"]}
         entry["new"] = [n for n in names if n not in was]
     else:
         good, was, known = None, [], {}
@@ -95,12 +95,12 @@ def compare(entry, here, old, target):
     for n in names:
         if n in known:
             origin = {k: known[n][k] for k in ("round", "uclibc", "test", "good")}
-        elif n in was:          # Runde von vor der Einführung von since
+        elif n in was:          # Runde von vor der Einführung von red_since
             origin = dict(good, good=None)
         else:
             origin = dict(here, good=good)
         groups.setdefault(origin["round"], dict(origin, names=[]))["names"].append(n)
-    entry["since"] = sorted(groups.values(), key=lambda g: g["round"], reverse=True)
+    entry["red_since"] = sorted(groups.values(), key=lambda g: g["round"], reverse=True)
 
 
 class State:
@@ -195,6 +195,7 @@ class State:
         self.publish()
 
     def finish(self, state):
+        self.outs.clear()       # bei Abbruch sind noch welche darin
         self.close(self.round, state)
         self.publish(True)
         if self.pump:

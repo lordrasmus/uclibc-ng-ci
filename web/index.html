@@ -169,9 +169,9 @@ function info(name, round, e) {
       (e.seconds ? `, ${min(e.seconds)}` : "") + (open.running ? ": " + step(e) : "")),
     e.reason ? el("div", {class:"muted"}, e.reason) : null,
     commit("uclibc-ng", round.uclibc), commit("uclibc-ng-test", round.test),
-    ...(e.since || []).map(g => el("div", {}, el("span", {class:"mono"}, g.names.slice(0, 40).join(", ") +
+    ...(e.red_since || []).map(g => el("div", {}, el("span", {class:"mono"}, g.names.slice(0, 40).join(", ") +
       (g.names.length > 40 ? ` und ${g.names.length - 40} weitere` : "")), " ", ...sinceText(g))),
-    e.since ? null : list("Alle Fehler", e.fails)].filter(Boolean));
+    e.red_since ? null : list("Alle Fehler", e.fails)].filter(Boolean));
   $("log").hidden = !open.log;
   $("raw").hidden = !open.log;
   if (open.log) $("raw").href = open.log;

@@ -91,11 +91,19 @@ class LogPump:
     def once(self):
         with self.lock:
             logs, closing = dict(self.logs), set(self.closing)
+        failed = []
         for name, log in logs.items():
-            if self.send(name, log) and name in closing:
+            try:
+                complete = self.send(name, log)
+            except Exception as e:      # ein Log darf die anderen nicht aufhalten
+                failed.append(str(e))
+                continue
+            if complete and name in closing:
                 with self.lock:
                     del self.logs[name]
                     self.closing.discard(name)
+        if failed:
+            raise OSError(f"{len(failed)} Logs, z. B. {failed[0]}")
 
     def loop(self):
         while True:
