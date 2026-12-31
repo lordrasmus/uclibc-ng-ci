@@ -28,7 +28,7 @@ from pathlib import Path
 import yaml
 
 from ci_state import active_tests
-from packs import boot_name
+from packs import boot_name, pack_name
 
 ROOT = Path(__file__).resolve().parent
 SIBLINGS = ROOT.parent
@@ -390,27 +390,12 @@ def devel_pack(args, out, result, r, boot):
                              str(out / "pack")], 3600):
         shutil.rmtree(out / "pack", ignore_errors=True)
         return "fehlgeschlagen, siehe devel_pack.log"
-    # Eine ältere Runde kann später fertig werden als eine neuere und darf
-    # deren Paket nicht überschreiben.
-    name = f"devel_pack_{result['target']}.tar"
     args.devel_packs.mkdir(parents=True, exist_ok=True)
-    seq = args.devel_packs / (name + ".seq")
-    with open(seq, "a+") as f:
-        fcntl.flock(f, fcntl.LOCK_EX)
-        f.seek(0)
-        if int(f.read() or 0) > args.devel_seq:
-            said = "nicht übernommen, eine neuere Runde war schneller"
-        else:
-            shutil.move(out / "pack" / name, args.devel_packs / (name + ".part"))
-            os.replace(args.devel_packs / (name + ".part"), args.devel_packs / name)
-            if (out / "pack" / boot).exists():
-                shutil.move(out / "pack" / boot, args.devel_packs / (boot + ".part"))
-                os.replace(args.devel_packs / (boot + ".part"), args.devel_packs / boot)
-            f.truncate(0)
-            f.write(str(args.devel_seq))
-            said = "ok"
+    for name in (pack_name(result["target"]), boot):
+        if (out / "pack" / name).exists():
+            shutil.move(out / "pack" / name, args.devel_packs / name)
     shutil.rmtree(out / "pack")
-    return said
+    return "ok"
 
 
 def embed_command(target):
@@ -467,8 +452,6 @@ def main():
     ap.add_argument("--jobs", type=int, default=8)
     ap.add_argument("--devel-packs", type=Path, metavar="DIR",
                     help="devel_pack_<target>.tar für uc_devel dorthin packen")
-    ap.add_argument("--devel-seq", type=int, default=int(time.time()), metavar="N",
-                    help="Pakete mit größerem N werden nicht überschrieben")
     ap.add_argument("--out", type=Path, help="Arbeitsverzeichnis dieses Laufs, statt unter --work")
     ap.add_argument("--trees", type=Path, metavar="JSON",
                     help="fester Stand von toolchains und uclibc-ng-qemu-imgs")
@@ -499,7 +482,7 @@ def main():
         args.work.resolve() / args.target / f"{uclibc[:12]}-{test[:12]}"
     out.mkdir(parents=True, exist_ok=True)
     # Wird gleich geleert, also nur, wenn es wirklich so ein Verzeichnis ist
-    if not (out / ".lock").exists() and {f.name for f in out.iterdir()} - {"run_target.log"}:
+    if not (out / ".lock").exists() and {f.name for f in out.iterdir()} - {"run_target.log", "job.json"}:
         print(f"{out} ist nicht leer und kein Arbeitsverzeichnis von run_target", file=sys.stderr)
         return 2
     # Die Sperre hält bis zum Prozessende, daran erkennt der Dienst, dass der
@@ -520,7 +503,7 @@ def main():
     for old in out.iterdir():
         if old.name == "src":
             shutil.rmtree(old)
-        elif old.name not in (".lock", "run_target.log"):
+        elif old.name not in (".lock", "run_target.log", "job.json"):
             old.unlink()
 
     result = {"target": args.target, "uclibc": uclibc, "test": test, "status": "pass",

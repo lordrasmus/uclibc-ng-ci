@@ -8,7 +8,7 @@ from pathlib import Path
 ap = argparse.ArgumentParser()
 ap.add_argument("target")
 for o in ("uclibc", "test", "uclibc-repo", "test-repo", "cache", "trees", "out", "jobs", "only",
-          "until", "devel-packs", "devel-seq"):
+          "until", "devel-packs"):
     ap.add_argument("--" + o)
 a = ap.parse_args()
 out = Path(a.out)
@@ -43,4 +43,10 @@ if status == "pass":
     res["tests"] = {n: ["FAIL" if n in fails else "PASS", ""] for n in sorted(set(names) | set(fails))}
     res["counts"] = {"PASS": len(res["tests"]) - len(fails), "FAIL": len(fails), "SKIP": 0}
     res["status"] = "tests" if fails else "pass"
+if rule.get("packs") and a.devel_packs:
+    d = Path(a.devel_packs)
+    d.mkdir()
+    for n in (f"devel_pack_{a.target}.tar", f"kernel-{a.target}.img.xz"):
+        (d / n).write_text(a.uclibc)
+    res["devel_pack"] = "ok"
 (out / "result.json").write_text(json.dumps(res))

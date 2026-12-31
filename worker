@@ -1,0 +1,35 @@
+#!/usr/bin/env python3
+"""Worker der CI, siehe worker.py.
+
+Einstellungen aus der Umgebung: WORKER_NAME, WORKER_KEY, WORKER_BASE, und zu den
+Grenzen in worker.Config z. B. WORKER_MAX_RUNNING=4, WORKER_JOBS=4.
+"""
+import os
+import signal
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from api import URL, Client
+from worker import Config, Worker
+
+
+def main():
+    if sys.argv[1:] == ["--check"]:
+        return
+    # Bau und Tests haben mit dem Schlüssel nichts zu tun
+    name, key = os.environ["WORKER_NAME"], os.environ.pop("WORKER_KEY")
+    kw = {k: int(os.environ["WORKER_" + k.upper()]) for k in ("jobs", "max_running", "max_building", "max_cpus", "max_load")
+          if os.environ.get("WORKER_" + k.upper())}
+    base = Path(os.environ.get("WORKER_BASE") or Config.base).resolve()
+    stop = []
+    signal.signal(signal.SIGTERM, lambda *_: stop.append(1))
+    signal.signal(signal.SIGINT, lambda *_: stop.append(1))
+    w = Worker(Config(base=base, **kw), Client(name, key, os.environ.get("WORKER_URL") or URL))
+    print(f"{name}: {len(w.jobs)} Läufe von vorher", flush=True)
+    # Ende heißt nur: der Worker geht, die Targets laufen weiter
+    w.serve(stop)
+
+
+if __name__ == "__main__":
+    main()

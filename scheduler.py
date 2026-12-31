@@ -3,20 +3,17 @@ wiederholen und den Commit dazu suchen.
 
 Alles, was über einen Neustart hinweg gelten muss, steht in state/ci.db. Jeder
 Schritt von tick() ist eine Transaktion; geht dabei etwas schief, beendet sich
-der Dienst, und systemd startet ihn mit dem letzten gültigen Stand neu. Die
-laufenden Targets sind eigene Prozesse und überleben das.
+der Dienst, und systemd startet ihn mit dem letzten gültigen Stand neu.
+
+Gebaut und getestet wird nur auf den Workern (worker.py). Sie melden sich alle
+paar Sekunden und bekommen dabei ihre Aufträge, siehe sync().
 """
-import contextlib
-import fcntl
 import hashlib
 import json
 import os
 import re
-import shutil
-import signal
 import sqlite3
 import subprocess
-import sys
 import time
 import urllib.request
 from pathlib import Path
@@ -24,8 +21,8 @@ from pathlib import Path
 import yaml
 
 import hunt
-from ci_state import LOG_SLOTS, compare, entry_of, is_red, observe
-from packs import Packs
+from ci_state import LOG_SLOTS, compare, entry_of, is_red
+from packs import boot_name, pack_name
 
 ROOT = Path(__file__).resolve().parent
 REPOS = ("uclibc-ng", "uclibc-ng-test")
@@ -35,12 +32,11 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS rounds (id TEXT PRIMARY KEY, doc TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS jobs (
     id INTEGER PRIMARY KEY, round TEXT NOT NULL, target TEXT NOT NULL,
-    kind TEXT NOT NULL,             -- round, confirm (neues Rot wiederholen), hunt,
-                                    -- dropped (abgebrochen, Ergebnis verwerfen)
+    kind TEXT NOT NULL,             -- round, confirm (neues Rot wiederholen), hunt
     state TEXT NOT NULL,            -- queued, running, done
     spec TEXT NOT NULL,             -- uclibc, test, only, until, hunt, nr
     attempt INTEGER NOT NULL DEFAULT 0, not_before REAL NOT NULL DEFAULT 0,
-    started REAL, finished REAL, out TEXT);
+    started REAL, finished REAL, out TEXT, worker TEXT);
 CREATE INDEX IF NOT EXISTS jobs_state ON jobs (state);
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS commands (id INTEGER PRIMARY KEY, cmd TEXT NOT NULL);
@@ -48,13 +44,7 @@ CREATE TABLE IF NOT EXISTS commands (id INTEGER PRIMARY KEY, cmd TEXT NOT NULL);
 
 
 class Config:
-    base = Path("/home/runner/uclibc-ci")
-    jobs = 8                    # make -j je Target
-    max_building = 40           # Targets, die gerade bauen (nicht in qemu sind); eins
-                                # nutzt im Schnitt nur etwa 3 Kerne, darüber bremst max_load
-    max_cpus = 80               # Summe der -smp aller laufenden Targets
-    max_load = 90
-    start_gap = 5               # s zwischen zwei Starts, die Last folgt nur träge
+    base = Path("/home/uclibc-ci")
     poll = 30                   # s zwischen zwei Nachfragen bei GitHub
     poll_pushed = 10            # nach einem gemeldeten Push
     poll_quiet = 300            # solange die Webhooks ankommen, nur zur Sicherheit
@@ -67,43 +57,14 @@ class Config:
     full_deadline = 6 * 3600    # so lange darf keine volle Runde fertig werden,
                                 # dann lässt sich eine nicht mehr ablösen
     max_runtime = 4 * 3600      # danach gilt ein Target als hängengeblieben
-    start_grace = 60            # so lange darf run_target bis zu seiner Sperre brauchen
-    keep_work = 14 * 86400
-    keep_cache = 30 * 86400     # so lange bleibt eine unbenutzte Fassung im Cache
-    min_free = 20 << 30         # darunter startet nichts Neues
-    run_target = None           # sonst das aus der CI-Fassung der Runde
+    elsewhere = 120             # s, die ein gescheitertes Target auf einen anderen Worker wartet
+    lost_after = 300            # so lange darf ein Worker schweigen, dann laufen
+                                # seine Targets woanders neu
 
     def __init__(self, **kw):
         for k, v in kw.items():
             getattr(self, k)
             setattr(self, k, v)
-
-
-def descendants(pid):
-    kids = {}
-    for line in subprocess.run(["ps", "-eo", "pid=,ppid="], stdout=subprocess.PIPE,
-                               text=True).stdout.splitlines():
-        p, pp = map(int, line.split())
-        kids.setdefault(pp, []).append(p)
-    out = [pid]
-    for p in out:
-        out += kids.get(p, [])
-    return out[1:]
-
-
-def holder(out):
-    """PID des run_target, das in out arbeitet, sonst None; 0, wenn es sie noch
-    nicht eingetragen hat. Es hält dort bis zu seinem Ende eine Sperre, die der
-    Kernel freigibt, egal wie es stirbt."""
-    try:
-        with open(Path(out) / ".lock") as f:
-            try:
-                fcntl.flock(f, fcntl.LOCK_SH | fcntl.LOCK_NB)
-                return None
-            except BlockingIOError:
-                return int(f.read() or 0)
-    except (OSError, ValueError):
-        return None
 
 
 def tokens(path):
@@ -119,9 +80,8 @@ def base_name(test):
 
 
 class Scheduler:
-    def __init__(self, cfg, web, targets=None, stage1=None, version="", packs=None, pushes=None):
+    def __init__(self, cfg, web, targets=None, stage1=None, version="", pushes=None, workers=None):
         self.cfg, self.web, self.version = cfg, web, version
-        self.packs = packs or Packs(cfg.base)
         self.targets = targets or yaml.safe_load((ROOT / "targets.yml").read_text())
         self.stage1 = stage1 or yaml.safe_load((ROOT / "stages.yml").read_text())["stage1"]
         unknown = set(self.stage1) - set(self.targets)
@@ -136,16 +96,20 @@ class Scheduler:
         self.db.row_factory = sqlite3.Row
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.executescript(SCHEMA)
-        self.children = {}              # Job: Popen, damit keine Zombies bleiben
-        self.killed = {}                # Job: wann beendet, weil er zu lange lief
+        if "worker" not in [c["name"] for c in self.db.execute("PRAGMA table_info(jobs)")]:
+            self.db.execute("ALTER TABLE jobs ADD COLUMN worker TEXT")
+        self.known = workers or (lambda: {})    # siehe api.py
+        self.workers = {}               # Name: letzte Meldung, dazu seen
+        self.live = {}                  # Job: Fortschritt laut Worker
+        self.begin = time.time()
         self.toggle = False
         self.lists = {}                 # Targets je CI-Fassung
         self.candidate = None           # Köpfe beim letzten Nachsehen
         self.pushes, self.hot = pushes, {}      # hot: Repo, bis wann öfter nachsehen
         self.last_inputs, self.candidate_inputs = 0, None
-        self.round_inputs = {}          # Runde: Fingerabdrücke, siehe pack_keys
-        self.last_poll = self.last_start = self.last_clean = 0
-        self.error = self.update_error = self.disk_error = None
+        self.last_poll = self.last_clean = 0
+        self.error = self.update_error = None
+        self.wanted = self.expected()
         self.import_old()
         # Die letzten 300 und alles, woran noch gearbeitet wird
         self.rounds = {r["id"]: json.loads(r["doc"]) for r in self.db.execute(
@@ -262,7 +226,7 @@ class Scheduler:
         self.last_poll = time.time()
 
     def poll_gap(self):
-        if not self.pushes or not self.pushes.alive():
+        if not self.pushes:
             return self.cfg.poll
         if self.is_hot(*REPOS) or self.candidate != self.meta("seen"):
             return self.cfg.poll_pushed
@@ -289,10 +253,13 @@ class Scheduler:
             self.new_round(*heads, trees=trees, paths=paths or [])
             self.set_meta("seen", heads)
 
+    def tree_file(self, name):
+        return self.state / "trees" / Path(name).name
+
     def inputs(self, trees):
         """Je Target, wovon sein Ergebnis außer den beiden Repos abhängt. Was es
         noch nicht gibt (Config schon da, Toolchain noch nicht), fehlt."""
-        trees, out = json.loads(Path(trees).read_text()), {}
+        trees, out = json.loads(self.tree_file(trees).read_text()), {}
         tc, img = (trees[r][1] for r in IMAGES)
 
         def digest(*x):
@@ -328,7 +295,7 @@ class Scheduler:
         now, old = self.inputs(trees), self.meta("inputs")
         if old is None:                 # erster Start mit dieser Prüfung
             last = self.newest()
-            old = self.inputs(last["trees"] if last and Path(last["trees"]).exists() else trees)
+            old = self.inputs(last["trees"] if last and self.tree_file(last["trees"]).exists() else trees)
             with self.db:
                 self.set_meta("inputs", old)
         why = {t: [k for k in v if v[k] != old.get(t, {}).get(k)] for t, v in now.items()}
@@ -379,7 +346,7 @@ class Scheduler:
             part = f.with_suffix(".part")
             part.write_text(json.dumps(trees))
             part.rename(f)
-        return str(f)
+        return name
 
     # ------------------------------------------------------------ Runden
 
@@ -522,117 +489,133 @@ class Scheduler:
             rank = -1
         return rank, -self.seconds(j["target"]), j["id"]
 
-    def start(self):
-        if (self.meta("paused") or time.time() - self.last_start < self.cfg.start_gap
-                or os.getloadavg()[0] > self.cfg.max_load):
-            return
-        free = shutil.disk_usage(self.cfg.base).free
-        self.disk_error = None if free >= self.cfg.min_free else \
-            f"nur noch {free >> 30} GB frei, es startet nichts Neues"
-        if self.disk_error:
-            return
-        running = self.jobs("running")
-        building = sum(self.phase(j) != "qemu" for j in running)
-        cpus = sum(self.cpus.get(j["target"], 1) for j in running)
-        if building >= self.cfg.max_building or cpus >= self.cfg.max_cpus:
-            return
+    def free(self, name):
+        """Aufträge, die dieser Worker übernehmen darf. Neues Rot und die Suche
+        nach dem Commit gehören auf die Rechner mit "reference", solange einer
+        davon da ist: auf einem langsamen kann ein Timeout wie ein Fehler aussehen."""
         ready = [j for j in self.jobs("queued") if j["not_before"] <= time.time()]
-        if ready:
-            self.launch(min(ready, key=self.order))
-            self.last_start = time.time()
+        known = self.known()
+        if not known.get(name, {}).get("reference") and any(
+                w.get("reference") and self.here(n) for n, w in known.items()):
+            ready = [j for j in ready if j["kind"] == "round"]
+        # Was hier an der Umgebung scheiterte, soll erst einmal ein anderer versuchen
+        if any(n != name and self.here(n) for n in known):
+            ready = [j for j in ready if j["worker"] != name or time.time() - j["not_before"] > self.cfg.elsewhere]
+        # Wer eine höhere Priorität hat, bekommt zuerst; die anderen nur, wofür dort
+        # kein Platz mehr ist
+        prio = known.get(name, {}).get("priority", 0)
+        better = sum(self.workers[n]["room"] for n, w in known.items()
+                     if w.get("priority", 0) > prio and self.here(n))
+        return ready if len(ready) > better else []
+
+    def here(self, name):
+        return time.time() - self.workers.get(name, {}).get("seen", 0) < self.cfg.lost_after
+
+    def assign(self, name):
+        """Der nächste Auftrag für den Worker, oder None."""
+        while ready := self.free(name) if not self.meta("paused") else []:
+            j = min(ready, key=self.order)
             self.toggle = not self.toggle
+            r = self.rounds[j["round"]]
+            with self.db:
+                if j["kind"] == "confirm" and not self.missing(r, j["target"]):
+                    # Inzwischen hat ein anderes Target denselben Fehler bestätigt
+                    self.db.execute("DELETE FROM jobs WHERE id = ?", (j["id"],))
+                    self.confirmed(r, j["target"])
+                    continue
+                self.db.execute("UPDATE jobs SET state = 'running', worker = ?, started = ? WHERE id = ?",
+                                (name, time.time(), j["id"]))
+                if j["kind"] == "round":
+                    r["targets"][j["target"]] = {"status": "running", "phase": "vorbereiten",
+                                                 "worker": name, "since": int(time.time())}
+                    self.save(r)
+            return j
 
     @staticmethod
-    def phase(j):
-        try:
-            return (Path(j["out"]) / "phase").read_text() or "vorbereiten"
-        except OSError:
-            return "vorbereiten"
+    def key(j):
+        return f"{j['id']}-{j['attempt']}"
 
-    def launch(self, j):
+    def spec(self, j):
+        """Der Auftrag für den Worker."""
         r, spec = self.rounds[j["round"]], json.loads(j["spec"])
-        if j["kind"] == "confirm" and not self.missing(r, j["target"]):
-            # Inzwischen hat ein anderes Target denselben Fehler bestätigt
-            with self.db:
-                self.db.execute("DELETE FROM jobs WHERE id = ?", (j["id"],))
-                self.confirmed(r, j["target"])
-            return
-        out = self.cfg.base / "work" / f"{j['id']}-{j['attempt']}-{j['target']}"
-        tool = self.cfg.run_target or [sys.executable, str(self.home(r) / "run_target")]
-        cmd = [*tool, j["target"], "--uclibc", spec["uclibc"], "--test", spec["test"],
-               "--uclibc-repo", str(self.cfg.base / "uclibc-ng"),
-               "--test-repo", str(self.cfg.base / "uclibc-ng-test"),
-               "--cache", str(self.cfg.base / "cache"), "--trees", r["trees"],
-               "--out", str(out), "--jobs", str(self.cfg.jobs)]
-        if spec.get("only"):
-            cmd += ["--only", ",".join(spec["only"])]
-        if spec.get("until"):
-            cmd += ["--until", spec["until"]]
-        if j["kind"] == "round" and not r.get("manual"):
-            cmd += ["--devel-packs", str(self.cfg.base / "devel_packs"),
-                    "--devel-seq", str(r["started"])]
-        # Erst eintragen, dann starten: stirbt der Dienst dazwischen, gilt der
-        # Versuch als verloren und wird wiederholt; stirbt er danach, findet
-        # sich der Prozess über seine Sperre in out wieder.
-        with self.db:
-            self.db.execute("UPDATE jobs SET state = 'running', out = ?, started = ? WHERE id = ?",
-                            (str(out), time.time(), j["id"]))
-            if j["kind"] == "round":
-                r["targets"][j["target"]] = {"status": "running", "phase": "vorbereiten",
-                                             "since": int(time.time())}
-                self.save(r)
-        out.mkdir(parents=True, exist_ok=True)
-        # Bau und Tests haben mit dem Schlüssel nichts zu tun
-        env = {k: v for k, v in os.environ.items() if k != "UPLOAD_KEY"}
-        with open(out / "run_target.log", "ab") as log:
-            self.children[j["id"]] = subprocess.Popen(
-                cmd, env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
+        auto = j["kind"] == "round" and not r.get("manual")
+        return {"key": self.key(j), "target": j["target"], "uclibc": spec["uclibc"], "test": spec["test"],
+                "only": spec.get("only"), "until": spec.get("until"), "trees": Path(r["trees"]).name,
+                "ci": self.home(r).name, "cpus": self.cpus.get(j["target"], 1), "packs": auto,
+                "max_runtime": self.cfg.max_runtime,
+                "log": self.log_name(r, j["target"]) if j["kind"] == "round" else None}
 
-    def alive(self, j):
-        p = self.children.get(j["id"])
-        if p:
-            if p.poll() is None:
-                return True
-            del self.children[j["id"]]
-            return False
-        return holder(j["out"]) is not None or (time.time() - j["started"] < self.cfg.start_grace
-                                          and not (Path(j["out"]) / "result.json").exists())
+    def sync(self, name, report):
+        """Meldung eines Workers. Maßgeblich ist immer die Datenbank: was er nicht
+        kennt, bekommt er (noch einmal), was sie nicht kennt, soll er lassen."""
+        self.workers[name] = {**{k: report.get(k) for k in ("cpu", "load", "cores", "room", "error", "ci")},
+                              "seen": time.time()}
+        mine = {self.key(j): j for j in self.jobs("running", worker=name)}
+        done, stop, start = {}, [], []
+        for key, got in report["jobs"].items():
+            j = mine.pop(key, None)
+            if j and "result" in got:
+                with self.db:
+                    self.finished(j, got["result"], name)
+                self.live.pop(j["id"], None)
+            elif j:
+                self.live[j["id"]] = got
+            if "result" in got:
+                done[key] = [n for (k, n), w in self.wanted.items() if k == key and w["worker"] == name]
+            elif not j:
+                stop.append(key)
+        start += [self.spec(j) for j in mine.values()]      # die Antwort ging verloren
+        if report["room"] and not start:
+            j = self.assign(name)
+            if j:
+                start.append(self.spec(j))
+                self.workers[name]["room"] -= 1
+        self.workers[name]["running"] = len(self.jobs("running", worker=name))
+        return {"done": done, "stop": stop, "start": start, "ci": self.version}
 
-    def kill(self, j, sig=signal.SIGTERM):
-        p = self.children.get(j["id"])
-        pid = p.pid if p else holder(j["out"])
-        # Bei SIGTERM räumt run_target seinen Prozessbaum selbst ab
-        for pid in ([pid] + (descendants(pid) if sig == signal.SIGKILL else []) if pid else []):
-            with contextlib.suppress(ProcessLookupError):
-                os.kill(pid, sig)
-
-    def reap(self):
+    def lost(self):
+        """Targets von Workern, die sich nicht mehr melden, neu einreihen."""
         for j in self.jobs("running"):
-            if self.alive(j):
-                if time.time() - j["started"] > self.cfg.max_runtime:
-                    since = self.killed.setdefault(j["id"], time.time())
-                    if since > time.time() - 1:
-                        self.kill(j)
-                    elif time.time() - since > 300:
-                        self.kill(j, signal.SIGKILL)
-                continue
-            why = "hing und wurde abgebrochen" if self.killed.pop(j["id"], None) else \
-                "run_target endete ohne Ergebnis, siehe run_target.log"
-            try:
-                result = json.loads((Path(j["out"]) / "result.json").read_text())
-            except (OSError, ValueError):
-                result = {"target": j["target"], "status": "infra",
-                          "total_seconds": round(time.time() - j["started"]), "reason": why}
-            shutil.rmtree(Path(j["out"]) / "src", ignore_errors=True)
-            with self.db:
-                self.finished(j, result)
+            seen = self.workers.get(j["worker"], {}).get("seen", self.begin)
+            if time.time() - seen > self.cfg.lost_after:
+                self.live.pop(j["id"], None)
+                with self.db:
+                    self.finished(j, {"target": j["target"], "status": "infra",
+                                      "total_seconds": round(time.time() - j["started"]),
+                                      "reason": f"{j['worker']} meldet sich nicht mehr"}, j["worker"])
 
-    def finished(self, j, result):
+    # ------------------------------------------------------------ Dateien
+
+    def expected(self):
+        """{(key, Name): ...} aller Dateien, die ein Worker noch hochladen soll."""
+        return {(d["key"], k[5:]): d for k, d in ((r["key"], json.loads(r["value"])) for r in
+                self.db.execute("SELECT * FROM meta WHERE key LIKE 'file:%'")) if not d["done"]}
+
+    def want_files(self, j, r, worker):
+        """Das Rootfs nach jeder Runde, denn die Tests stecken darin; das große
+        Devel-Package nur, wenn uClibc-ng, Config, Toolchain oder Kernel-Image neu
+        sind. Eine ältere Runde kann später fertig werden und darf nichts Neueres
+        ersetzen."""
+        t = j["target"]
+        inputs = self.meta("inputs:" + r["id"], {}).get(t, {})
+        for name, state in ((boot_name(t, self.target_list(r)[t]), r["id"]),
+                            (pack_name(t), " ".join([r["uclibc"]["sha"], *inputs.values()]))):
+            old = self.meta("file:" + name)
+            if old and (old["round"] > r["id"] or old["done"] and old["state"] == state):
+                continue
+            self.set_meta("file:" + name, {"key": self.key(j), "worker": worker, "round": r["id"],
+                                           "state": state, "done": False})
+        self.wanted = self.expected()
+
+    def file_arrived(self, key, name):
+        d = self.meta("file:" + name)
+        if d and d["key"] == key:
+            with self.db:
+                self.set_meta("file:" + name, dict(d, done=True))
+                self.wanted = self.expected()
+
+    def finished(self, j, result, worker):
         r, target = self.rounds[j["round"]], j["target"]
-        if j["kind"] == "dropped":
-            self.db.execute("UPDATE jobs SET state = 'done', finished = ? WHERE id = ?",
-                            (time.time(), j["id"]))
-            return
         if result["status"] == "infra" and j["attempt"] + 1 < self.cfg.attempts \
                 and not (j["kind"] != "hunt" and r.get("superseded")):
             self.db.execute("UPDATE jobs SET state = 'queued', attempt = attempt + 1, not_before = ? "
@@ -646,7 +629,9 @@ class Scheduler:
         print(f"{r['id']} {j['kind']} {target}: {result['status']} {result.get('reason') or ''}",
               flush=True)
         if j["kind"] == "round":
-            self.round_result(r, target, result, Path(j["out"]))
+            self.round_result(r, target, result, worker)
+            if result.get("devel_pack") == "ok" and not r.get("manual"):
+                self.want_files(j, r, worker)
         elif j["kind"] == "confirm":
             self.confirm_result(r, target, json.loads(j["spec"]), result)
         else:
@@ -670,12 +655,10 @@ class Scheduler:
         compare(r["targets"][target], {"round": r["id"], "uclibc": r["uclibc"]["sha"],
                                        "test": r["test"]["sha"]}, old, target)
 
-    def round_result(self, r, target, result, out):
-        e = r["targets"][target] = entry_of(result)
-        if (out / "infos.log").exists():
+    def round_result(self, r, target, result, worker):
+        e = r["targets"][target] = {**entry_of(result), "worker": worker}
+        if result["status"] != "infra" or result.get("seconds"):
             e["log"] = self.log_name(r, target)
-            self.web.log(e["log"], out)
-            self.web.log_done(e["log"])
         self.judge(r, target)
         self.save(r)
 
@@ -704,7 +687,7 @@ class Scheduler:
         if e["status"] == "suite" and status != "suite":
             # Diesmal lief die Suite durch: ab jetzt gilt dieses Ergebnis
             new = entry_of(result)
-            new.update({k: e[k] for k in ("log", "devel_pack") if k in e}, flaky=["suite"])
+            new.update({k: e[k] for k in ("log", "devel_pack", "worker") if k in e}, flaky=["suite"])
             r["targets"][target] = new
             self.judge(r, target)
             self.save(r)
@@ -914,11 +897,10 @@ class Scheduler:
         raise ValueError(f"unbekannter Befehl {what}")
 
     def abort(self, r):
-        for j in self.jobs("running", round=r["id"]):
-            self.kill(j)
+        # Die Worker erfahren es bei ihrer nächsten Meldung
         self.db.execute("DELETE FROM jobs WHERE round = ? AND state = 'queued'", (r["id"],))
-        self.db.execute("UPDATE jobs SET kind = 'dropped' WHERE round = ? AND state = 'running'",
-                        (r["id"],))
+        self.db.execute("UPDATE jobs SET state = 'done', finished = ? WHERE round = ? AND state = 'running'",
+                        (time.time(), r["id"]))
         for h in r.get("hunts", []):
             if h["state"] != "done":
                 h.pop("asked", None)
@@ -933,20 +915,12 @@ class Scheduler:
     # ------------------------------------------------------------ Dienst
 
     def clean(self):
-        """Einmal je Stunde: alte Arbeitsverzeichnisse, Fassungen im Cache, die
-        lange kein Target brauchte, und fertige Runden aus dem Speicher."""
+        """Einmal je Stunde: fertige Runden aus dem Speicher; täglich eine Kopie der
+        Datenbank, die letzten sieben bleiben."""
         if time.time() - self.last_clean < 3600:
             return
         self.last_clean = time.time()
-        base, now = self.cfg.base, time.time()
-        busy = {Path(j["out"]) for j in self.jobs("running")}
-        for d in (base / "work").glob("*"):
-            if d.is_dir() and d not in busy and d.stat().st_mtime < now - self.cfg.keep_work:
-                shutil.rmtree(d, ignore_errors=True)
-        for f in (base / "cache").glob("*/*/**/*"):
-            if re.fullmatch("[0-9a-f]{12}", f.relative_to(base / "cache").parts[1]) \
-                    and f.is_file() and f.stat().st_mtime < now - self.cfg.keep_cache:
-                f.unlink(missing_ok=True)
+        self.backup()
         need = {j["round"] for s in ("queued", "running") for j in self.jobs(s)}
         for rid, r in list(self.rounds.items())[:-MAX_ROUNDS]:
             if rid not in need and r["state"] != "running" and rid not in self.web.changed \
@@ -955,43 +929,58 @@ class Scheduler:
                 with self.db:
                     self.db.execute("DELETE FROM meta WHERE key = ?", ("inputs:" + rid,))
 
-    def pack_keys(self):
-        """Startzeit der Runde: (uClibc-SHA, Fingerabdrücke), daran erkennt
-        Packs, ob ein Devel-Package neuer ist als das auf dem Server."""
-        for rid in set(self.rounds) - set(self.round_inputs):
-            self.round_inputs[rid] = self.meta("inputs:" + rid, {})
-        return {str(r["started"]): (r["uclibc"]["sha"], self.round_inputs[i])
-                for i, r in self.rounds.items() if not r.get("manual")}
+    def backup(self):
+        d = self.state / "backup"
+        d.mkdir(exist_ok=True)
+        f = d / time.strftime("ci-%Y%m%d.db")
+        if not f.exists():
+            part = f.with_suffix(".part")
+            part.unlink(missing_ok=True)
+            # Eigene Verbindung: aus der mit einer offenen Änderung wartete es ewig
+            src, dst = sqlite3.connect(self.state / "ci.db"), sqlite3.connect(part)
+            src.backup(dst)
+            src.close()
+            dst.close()
+            part.rename(f)
+            for old in sorted(d.glob("ci-*.db"))[:-7]:
+                old.unlink()
 
     def publish(self, now=False):
         if not now and not self.web.due():
             return
         for j in self.jobs("running", kind="round"):
-            r = self.rounds[j["round"]]
+            r, got = self.rounds[j["round"]], self.live.get(j["id"])
             e = r["targets"].get(j["target"])
-            if not e or e["status"] != "running":
+            if not e or e["status"] != "running" or not got:
                 continue
-            phase, out = self.phase(j), Path(j["out"])
-            if e.get("phase") != phase:
-                since = e.get("since", int(time.time()))
-                e = r["targets"][j["target"]] = {"status": "running", "phase": phase, "since": since}
-            if phase != "vorbereiten":
+            e = r["targets"][j["target"]] = {"status": "running", "worker": j["worker"],
+                                             "since": e.get("since", int(time.time())), **got}
+            if got["phase"] != "vorbereiten":
                 e["log"] = self.log_name(r, j["target"])
-                self.web.log(e["log"], out)
-            observe(e, out)
         waiting = self.db.execute("SELECT COUNT(*) FROM jobs WHERE state = 'queued'").fetchone()[0]
-        self.web.publish(list(reversed(self.rounds.values())), {"service": {
-            "ci": self.version, "paused": bool(self.meta("paused")), "error": self.disk_error or self.error or self.update_error or self.packs.error,
-            "waiting": waiting}})
+        self.web.publish(list(reversed(self.rounds.values())), {"workers": self.worker_list(), "service": {
+            "ci": self.version, "paused": bool(self.meta("paused")),
+            "error": self.error or self.update_error or self.worker_error(waiting), "waiting": waiting}})
+
+    def worker_list(self):
+        """Alle angemeldeten, auch die sich noch nie gemeldet haben, nach Priorität."""
+        known = self.known()
+        return {n: {"priority": known[n].get("priority", 0), "seen": None, "running": 0, **self.workers.get(n, {})}
+                for n in sorted(known, key=lambda n: (-known[n].get("priority", 0), n))}
+
+    def worker_error(self, waiting):
+        bad = [f"{n}: {w['error']}" for n, w in self.workers.items() if w["error"] and self.here(n)]
+        bad += [f"{n} meldet sich nicht" for n, w in self.workers.items() if not self.here(n)]
+        if waiting and not any(map(self.here, self.workers)) and time.time() - self.begin > 60:
+            bad.append("kein Worker da")
+        return "; ".join(dict.fromkeys(bad)) or None
 
     def tick(self):
         self.commands()
         self.poll()
         self.check_inputs()
-        self.reap()
+        self.lost()
         self.hunts()
         self.stages()
-        self.start()
         self.clean()
-        self.packs.tick(self.pack_keys, self.targets)
         self.publish()

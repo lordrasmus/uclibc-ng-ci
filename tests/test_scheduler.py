@@ -5,6 +5,7 @@ import io
 import json
 import os
 import subprocess
+import sqlite3
 import sys
 import tempfile
 import time
@@ -15,7 +16,9 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 from ci_state import Web
-from scheduler import Config, Scheduler, holder
+from scheduler import Config, Scheduler
+import worker as worker_mod
+from worker import Worker, holder
 
 TARGETS = {t: {"arch": t.split("-")[0], "qemu_cmd": "qemu -smp 2"} for t in
            ("arm-1", "arm-2", "mips-1", "mips-2", "sh-1", "xtensa-1", "riscv32-1")}
@@ -45,21 +48,66 @@ class SchedulerTest(unittest.TestCase):
         quiet.__enter__()
         self.addCleanup(quiet.__exit__, None, None, None)
         self.s = self.service()
-        self.addCleanup(lambda: [p.kill() or p.wait() for p in self.s.children.values()])
+        self.known, self.ws = {"w": {"reference": True}}, []
+        self.w = self.worker("w")
+        self.addCleanup(lambda: [j.proc.kill() or j.proc.wait() for w in self.ws
+                                 for j in w.jobs.values() if j.proc])
 
     def service(self, **kw):
-        cfg = Config(**{"base": self.base, "poll": 0, "start_gap": 0, "attempt_delay": 0, "start_grace": 1, "min_free": 0,
-                        "max_load": 1e9, "run_target": [sys.executable, str(HERE / "fake_run_target")], **kw})
-        s = Scheduler(cfg, Web(self.base / "state"), TARGETS, ["arm-1", "mips-1"])
+        cfg = Config(**{"base": self.base, "poll": 0, "attempt_delay": 0, "elsewhere": 0, **kw})
+        s = Scheduler(cfg, Web(self.base / "state"), TARGETS, ["arm-1", "mips-1"], workers=lambda: self.known)
         self.addCleanup(s.db.close)
         s.fetch_trees = self.trees
         return s
 
+    def worker(self, name, **kw):
+        test = self
+
+        class Api:
+            """Ohne Netz: fragt den Scheduler direkt."""
+            down = False
+
+            def sync(self, report):
+                if self.down:
+                    raise OSError("weg")
+                return json.loads(json.dumps(test.s.sync(name, json.loads(json.dumps(report)))))
+
+            def trees(self, n):
+                return test.s.tree_file(n).read_bytes()
+
+            def log(self, *args):
+                return 200
+
+            def file(self, key, n, path):
+                d = test.s.wanted.get((key, n))
+                if d and d["worker"] == name:
+                    test.files_seen.append((name, n, path.read_text()))
+                    test.s.file_arrived(key, n)
+        self.files_seen = getattr(self, "files_seen", [])
+        base = self.base / name
+        base.mkdir(exist_ok=True)
+        for repo in ("uclibc-ng", "uclibc-ng-test"):
+            if not (base / repo).exists():
+                git(self.base, "clone", "-q", str(self.base / "src" / repo), str(base / repo))
+        w = Worker(worker_mod.Config(**{"base": base, "start_grace": 1, "rest": 0, "min_free": 0, "max_load": 1e9,
+                   "run_target": [sys.executable, str(HERE / "fake_run_target")], **kw}), Api())
+        self.ws.append(w)
+        return w
+
+    def tick(self):
+        self.s.tick()
+        for w in self.ws:
+            with contextlib.suppress(OSError):
+                w.sync()
+            while w.upload():
+                pass
+
     def trees(self):
-        f = self.base / f"trees-{len(json.dumps(self.files))}-{hash(json.dumps(self.files))}.json"
+        f = self.base / "state/trees" / f"t{abs(hash(json.dumps(self.files)))}.json"
+        f.parent.mkdir(exist_ok=True)
         f.write_text(json.dumps({"toolchains": ["h", self.files[0]],
                                  "uclibc-ng-qemu-imgs": ["h", self.files[1]]}))
-        return str(f)
+        return f.name
 
     def push(self, repo, subject, rules, path="datei"):
         d = self.base / "src" / repo
@@ -76,10 +124,10 @@ class SchedulerTest(unittest.TestCase):
         with self.s.db:
             self.s.db.execute("INSERT INTO commands (cmd) VALUES (?)", (json.dumps(cmd),))
 
-    def until(self, cond, s=None, limit=40):
+    def until(self, cond, limit=40):
         end = time.time() + limit
         while not cond():
-            (s or self.s).tick()
+            self.tick()
             time.sleep(0.005)
             if time.time() > end:
                 self.fail("dauert zu lange: " + json.dumps(list(self.s.rounds.values())[-1], indent=1))
@@ -101,7 +149,7 @@ class SchedulerTest(unittest.TestCase):
         self.assertEqual((sorted(ids[:2]), len(ids)), (["arm-1", "mips-1"], len(TARGETS)))
         self.push("uclibc-ng", "nur CI", {}, ".github/workflows/x.yml")
         for _ in range(5):
-            self.s.tick()
+            self.tick()
         self.assertEqual(len(self.s.rounds), 1)
         r = self.push("uclibc-ng", "sh", {}, "ldso/ldso/sh/x.c") and self.settle(2)
         self.assertEqual(r["stage1"], ["arm-1", "mips-1", "sh-1"])
@@ -165,7 +213,7 @@ class SchedulerTest(unittest.TestCase):
         self.settle(1)
         self.push("uclibc-ng", "langsam", {"*": {"sleep": 0.3}})
         self.until(lambda: list(self.s.rounds.values())[-1]["stage"] == 2 and len(self.s.rounds) == 2)
-        self.s.cfg.max_cpus = 2                 # ab jetzt immer nur eines
+        self.w.cfg.max_cpus = 2                 # ab jetzt immer nur eines
         self.push("uclibc-ng", "schnell", {})
         r = self.settle(3)
         old = list(self.s.rounds.values())[1]
@@ -181,15 +229,101 @@ class SchedulerTest(unittest.TestCase):
 
     def test_neustart_und_infrastruktur(self):
         self.push("uclibc-ng", "langsam", {"arm-1": {"sleep": 1}, "mips-1": {"die": True}})
-        self.until(lambda: any(j["target"] == "arm-1" and holder(j["out"]) for j in self.s.jobs("running")))
-        first, self.s = self.s, self.service()
-        self.s.children_of_first = first.children       # damit niemand sie einsammelt
+        self.until(lambda: any(j.spec["target"] == "arm-1" and holder(j.out) for j in self.w.jobs.values()))
+        # Beide Seiten zugleich neu, der Lauf geht weiter
+        first, self.s, self.ws[:] = self.w, self.service(), []
+        self.w = self.worker("w")
+        self.assertIn("arm-1", [j.spec["target"] for j in self.w.jobs.values()])
         r = self.settle(1)
+        [j.proc.wait() for j in first.jobs.values() if j.proc]
         arm = [j for j in self.s.jobs("done") if j["target"] == "arm-1"]
         self.assertEqual([j["attempt"] for j in arm], [0])
         self.assertEqual((r["targets"]["arm-1"]["status"], r["targets"]["mips-1"]["status"]), ("pass", "infra"))
         self.assertEqual([j["attempt"] for j in self.s.jobs("done") if j["target"] == "mips-1"], [2])
         self.assertEqual(r["state"], "done")
+
+    def test_worker_faellt_aus(self):
+        self.known["x"] = {}
+        x = self.worker("x")
+        self.push("uclibc-ng", "langsam", {"*": {"sleep": 0.5}})
+        self.until(lambda: self.s.jobs("running", worker="x") and self.s.jobs("running", worker="w"))
+        x.api.down, self.s.cfg.lost_after = True, 1
+        r = self.settle(1)
+        self.assertEqual({e["status"] for e in r["targets"].values()}, {"pass"})
+        self.assertTrue(any(j["attempt"] for j in self.s.jobs("done")))
+        # Er kommt wieder und erfährt, dass seine alten Läufe niemand mehr will
+        x.api.down, self.s.cfg.lost_after = False, 300
+        self.until(lambda: not x.jobs)
+
+    def test_antwort_geht_verloren(self):
+        real, n = self.w.api.sync, []
+
+        def flaky(report):
+            answer = real(report)
+            n.append(1)
+            if len(n) % 2:
+                raise OSError("Antwort weg")
+            return answer
+        self.w.api.sync = flaky
+        r = self.settle(1)
+        self.assertEqual({e["status"] for e in r["targets"].values()}, {"pass"})
+        self.assertEqual([j["attempt"] for j in self.s.jobs("done")], [0] * len(TARGETS))
+
+    def test_neues_rot_nur_auf_dem_referenzrechner(self):
+        self.settle(1)
+        self.known["x"] = {}
+        self.worker("x")
+        self.push("uclibc-ng", "kaputt", {"*": {"fails": ["b"]}})
+        self.settle(2)
+        self.assertEqual({j["worker"] for j in self.s.jobs("done") if j["kind"] != "round"}, {"w"})
+        self.assertEqual({j["worker"] for j in self.s.jobs("done")}, {"w", "x"})
+
+    def test_taegliche_sicherung(self):
+        d = self.base / "state/backup"
+        d.mkdir(parents=True)
+        for i in range(8):
+            (d / f"ci-2020010{i}.db").touch()
+        self.settle(1)
+        have = sorted(p.name for p in d.iterdir())
+        self.assertEqual((len(have), have[0]), (7, "ci-20200102.db"))
+        db = sqlite3.connect(d / have[-1])
+        self.addCleanup(db.close)
+        db.execute("SELECT COUNT(*) FROM jobs").fetchone()
+
+    def test_prioritaet(self):
+        self.known["w"]["priority"] = 10
+        self.known["x"] = {}
+        x = self.worker("x")
+        # Alles passt auf den schnellen: der andere bekommt nichts
+        self.settle(1)
+        self.assertEqual({j["worker"] for j in self.s.jobs("done")}, {"w"})
+        # Er ist voll: der andere hilft
+        self.w.cfg.max_building = self.w.cfg.max_running = 1
+        self.push("uclibc-ng", "langsam", {"*": {"sleep": 0.3}})
+        self.settle(2)
+        self.assertEqual({j["worker"] for j in self.s.jobs("done")}, {"w", "x"})
+        # Er ist weg: der andere macht alles
+        self.w.api.down, self.s.cfg.lost_after = True, 0.5
+        x.cfg.max_building = 40
+        self.push("uclibc-ng", "allein", {})
+        r = self.settle(3)
+        self.assertEqual({e["worker"] for e in r["targets"].values()}, {"x"})
+
+    def test_dateien(self):
+        self.push("uclibc-ng", "x", {"*": {"packs": True}})
+        self.settle(1)
+        self.until(lambda: not self.w.jobs)
+        names = [n for _, n, _ in self.files_seen]
+        self.assertEqual((len(names), names.count("devel_pack_arm-1.tar"), names.count("kernel-arm-1.img.xz")),
+                         (2 * len(TARGETS), 1, 1))
+        self.assertEqual(self.s.wanted, {})
+        # Nur das Test-Repo neu: das große Paket bleibt, das Rootfs kommt neu
+        self.push("uclibc-ng-test", "y", {})
+        self.settle(2)
+        self.until(lambda: not self.w.jobs)
+        new = [n for _, n, _ in self.files_seen][len(names):]
+        self.assertEqual({n.split("-")[0] for n in new}, {"kernel"})
+        self.assertFalse(list((self.base / "w/work").glob("*/packs")))
 
     def test_von_hand_und_abbruch(self):
         self.settle(1)
@@ -200,10 +334,10 @@ class SchedulerTest(unittest.TestCase):
         self.push("uclibc-ng", "langsam", {"*": {"sleep": 30}})
         self.until(lambda: len(self.s.jobs("running")) == 2 and len(self.s.rounds) == 3)
         self.order(what="abort", round=list(self.s.rounds)[-1])
-        self.until(lambda: not self.s.jobs("running"))
+        self.until(lambda: not self.s.jobs("running") and not self.w.jobs)
         self.assertEqual(self.settle(3)["state"], "aborted")
         for _ in range(5):
-            self.s.tick()
+            self.tick()
         self.assertEqual(len(self.s.rounds), 3)
 
     def test_umgeschriebene_historie(self):
@@ -257,7 +391,7 @@ class SchedulerTest(unittest.TestCase):
 
     def test_viele_pushes_lassen_eine_volle_runde_durch(self):
         self.s.set_meta("last_full", 0)
-        self.s.cfg.max_cpus = 4
+        self.w.cfg.max_cpus = 4
         n = 0
         while not any(r["state"] == "done" for r in self.s.rounds.values()):
             n += 1
@@ -299,8 +433,9 @@ class SchedulerTest(unittest.TestCase):
     def test_sigkill_nimmt_die_kinder_mit(self):
         p = subprocess.Popen(["sh", "-c", "sleep 60 & echo $!; wait"], stdout=subprocess.PIPE, text=True)
         kid = int(p.stdout.readline())
-        self.s.children[1] = p
-        self.s.kill({"id": 1, "out": str(self.base)}, signal.SIGKILL)
+        j = worker_mod.Job(self.base, {})
+        j.proc = p
+        j.kill(signal.SIGKILL)
         p.wait()
         p.stdout.close()
         self.until(lambda: not Path(f"/proc/{kid}").exists()
@@ -314,7 +449,7 @@ class SchedulerTest(unittest.TestCase):
         self.assertEqual(self.settle(2)["state"], "done")
 
     def test_cache_aufraeumen(self):
-        c = self.base / "cache"
+        c = self.base / "w/cache"
         files = [c / "toolchains/0123456789ab/a.tar", c / "imgs/0123456789ab/qemu-bin/q.xz",
                  c / "kernel/linux-1.tar.xz", c / "toolchains/ba9876543210/neu.tar"]
         for f in files:
@@ -322,28 +457,28 @@ class SchedulerTest(unittest.TestCase):
             f.write_text("x")
             if f != files[3]:
                 os.utime(f, (1, 1))
-        self.s.last_clean = 0
-        self.s.clean()
+        self.w.clean()
         self.assertEqual([f.exists() for f in files], [False, False, True, True])
 
     def test_platte_voll(self):
-        self.s.cfg.min_free = 1 << 60
+        self.w.cfg.min_free = 1 << 60
         self.push("uclibc-ng", "x", {})
-        self.until(lambda: self.s.disk_error)
+        self.until(lambda: "GB frei" in (self.s.worker_error(1) or ""))
         self.assertEqual(self.s.jobs("running"), [])
-        self.s.cfg.min_free = 0
+        self.w.cfg.min_free = 0
         self.settle(1)
 
     def test_aufraeumen_work_und_speicher(self):
         for n in range(1, 4):
             self.push("uclibc-ng", f"P{n}", {})
             self.settle(n)
-        old, new = self.base / "work/alt", self.base / "work/neu"
+        old, new = self.base / "w/work/alt", self.base / "w/work/neu"
         for d in (old, new):
             d.mkdir()
         os.utime(old, (1, 1))
         self.s.web.changed.clear()
         self.s.last_clean = 0
+        self.w.clean()
         with mock.patch("scheduler.MAX_ROUNDS", 2):
             self.s.clean()
         self.assertEqual((old.exists(), new.exists(), len(self.s.rounds)), (False, True, 2))
@@ -357,7 +492,7 @@ class SchedulerTest(unittest.TestCase):
         self.s.cfg.poll_inputs = 0
         self.settle(1)
         full = self.s.meta("last_full")
-        tick = lambda n=8: [self.s.tick() for _ in range(n)]
+        tick = lambda n=8: [self.tick() for _ in range(n)]
         tick()
         self.assertEqual(len(self.s.rounds), 1)         # nichts geändert
         self.files[0]["tc-arm.tar.xz"] = "2"
@@ -376,9 +511,9 @@ class SchedulerTest(unittest.TestCase):
         self.assertEqual(list(self.s.rounds.values())[2]["partial"], {"mips-1": ["config", "toolchain"]})
         tick()
         self.assertEqual(len(self.s.rounds), 3)
-        keys = list(self.s.pack_keys().values())
-        self.assertNotEqual(keys[0][1]["arm-1"], keys[1][1]["arm-1"])
-        self.assertEqual(keys[0][1]["xtensa-1"], keys[1][1]["xtensa-1"])
+        keys = [self.s.meta("inputs:" + i) for i in self.s.rounds]
+        self.assertNotEqual(keys[0]["arm-1"], keys[1]["arm-1"])
+        self.assertEqual(keys[0]["xtensa-1"], keys[1]["xtensa-1"])
 
     def test_push_loest_teilrunde_ab(self):
         self.push("uclibc-ng", "langsam", {"arm-1": {"sleep": 0.5}})
@@ -403,10 +538,7 @@ class SchedulerTest(unittest.TestCase):
 
     def test_webhook(self):
         class Fake:
-            repos, on = set(), True
-
-            def alive(self):
-                return self.on
+            repos = set()
 
             def take(self):
                 r, self.repos = self.repos, set()
@@ -415,15 +547,13 @@ class SchedulerTest(unittest.TestCase):
         self.s.pushes = p = Fake()
         self.s.cfg.poll, self.s.cfg.poll_pushed = 200, 0
         self.push("uclibc-ng", "x", {})
-        [self.s.tick() for _ in range(5)]
+        [self.tick() for _ in range(5)]
         self.assertEqual(len(self.s.rounds), 1)     # noch nicht gemeldet
         self.assertEqual(self.s.poll_gap(), 300)
         p.repos = {"uclibc-ng"}
         self.settle(2)
         self.s.hot.clear()
         self.assertEqual(self.s.poll_gap(), 300)
-        p.on = False
-        self.assertEqual(self.s.poll_gap(), 200)
 
     def test_uhr_springt_zurueck(self):
         self.settle(1)

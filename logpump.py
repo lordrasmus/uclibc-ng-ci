@@ -1,34 +1,13 @@
 """Bringt die Logs laufender Targets fortlaufend auf den Webserver.
 
 Je Target gibt es dort ein Log mit allen Schritten hintereinander. Übertragen
-wird nur, was seit dem letzten Mal dazukam (web/append.php).
+wird nur, was seit dem letzten Mal dazukam (api.Client.log).
 """
-import hashlib
-import hmac
 import threading
 import time
 
-URL = "https://uclibc-ng.tangotanzen.de/ci/append.php"
 STEPS = ("infos", "build", "rootfs", "cpio")
 CHUNK = 4 << 20
-
-
-def http_post(key):
-    import requests
-    session = requests.Session()
-
-    def post(name, offset, data):
-        mac = hmac.new(key.encode(), f"{name}\n{offset}\n".encode() + data, hashlib.sha256)
-        for last in (False, True):
-            try:
-                return session.post(URL, params={"name": name, "offset": offset}, data=data,
-                                    headers={"X-Key": mac.hexdigest()}, timeout=60).status_code
-            except requests.ConnectionError:
-                # Meist hat nur der Server die ruhende Verbindung geschlossen.
-                # Kam der erste Versuch doch an, antwortet er jetzt mit 409.
-                if last:
-                    raise
-    return post
 
 
 class Log:

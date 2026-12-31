@@ -1,0 +1,4 @@
+#!/bin/sh
+# Bedienung der CI auf dem Webserver, liegt dort als /usr/local/bin/ci
+exec sudo -u uclibc-ci env CI_WEB=/var/customers/webs/raminkunden/uclibc-ng.tangotanzen.de/ci \
+	/home/uclibc-ci/current/ci_service "$@"

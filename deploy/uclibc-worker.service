@@ -1,0 +1,20 @@
+[Unit]
+Description=uClibc-ng CI, Worker
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=runner
+WorkingDirectory=/home/runner/uclibc-ci
+Environment=PYTHONDONTWRITEBYTECODE=1
+# WORKER_NAME, WORKER_KEY und Grenzen, nur für root lesbar
+EnvironmentFile=/etc/uclibc-worker.env
+ExecStart=/home/runner/uclibc-ci/current/worker
+# Auch nach dem normalen Ende: so übernimmt er eine neue Fassung
+Restart=always
+RestartSec=2
+# Die laufenden Targets überleben einen Neustart des Workers
+KillMode=process
+
+[Install]
+WantedBy=multi-user.target

@@ -2,7 +2,8 @@
 
 status.json:
   updated   Zeitpunkt der letzten Meldung (Unix-Zeit)
-  load      Last des Rechners
+  workers   {Name: priority, cpu (%), load, cores, running, seen (letzte Meldung), error},
+            nach Priorität
   service   Zustand des Dienstes: ci (Commit), paused, error (z. B. GitHub nicht
             erreichbar), waiting (Aufträge in der Schlange)
   rounds    neueste zuerst: id (Startzeit in UTC), started, finished,
@@ -15,7 +16,7 @@ status.json:
             partial: nur Targets, deren Config, Toolchain oder Kernel-Image neu ist, {Target: [was]}
   Eintrag   status: queued|running|pass|tests|suite|build|rootfs|infra
             phase/since (nur running), counts [pass, fail, skip], fails, reason,
-            seconds, at (fertig um), log (Dateiname neben status.json, wächst
+            worker (Rechner), seconds, at (fertig um), log (Dateiname neben status.json, wächst
             während des Laufs)
             in qemu dazu test (läuft gerade), done und fails (bisher)
             total: Zahl der Tests, die für das Target aktiv sind
@@ -42,20 +43,15 @@ status.json:
             jede liegt als round-<id>.json daneben
 """
 import json
-import os
 import re
-import subprocess
-import sys
 import time
 from pathlib import Path
-
-from logpump import LogPump, http_post
 
 RED = ("tests", "suite", "build", "rootfs")
 KEEP = 12         # Runden in status.json
 LOG_SLOTS = 50    # Runden, deren Logs auf dem Server bleiben (web/index.html: LOGS)
 RUNNER_LIST = "rootfs/usr/lib/uclibc-ng-test/test/uclibcng-testrunner.in"
-INTERVAL = 10     # s zwischen zwei Meldungen an den Server
+INTERVAL = 5      # s zwischen zwei Fassungen von status.json
 
 
 def write_json(path, data):
@@ -149,35 +145,21 @@ def entry_of(result):
     return e
 
 
-def observe(entry, out):
-    """Fortschritt eines laufenden Targets in seinen Eintrag schreiben."""
-    if entry.get("phase") != "qemu":
-        return
-    entry.update(progress(tail(out / "src" / "log.txt", 1 << 20)))
-    if "total" not in entry:
-        total = active_tests(out / "src")
-        if total:
-            entry["total"] = total
+def observe(phase, out):
+    """Fortschritt eines laufenden Targets für seinen Eintrag."""
+    if phase != "qemu":
+        return {}
+    e, total = progress(tail(out / "src" / "log.txt", 1 << 20)), active_tests(out / "src")
+    return {**e, "total": total} if total else e
 
 
 class Web:
-    """Schreibt status.json und bringt es samt Logs auf den Webserver."""
+    """Schreibt status.json und die Runden, die nicht mehr darin stehen."""
 
-    def __init__(self, root, key=None):
-        self.root, self.key = root, key
+    def __init__(self, root):
+        self.root = root
         self.last = -INTERVAL
-        self.sent, self.uploads, self.changed = {}, {}, set()
-        self.pump = LogPump(http_post(key)) if key else None
-        if self.pump:
-            self.pump.thread.start()
-
-    def log(self, name, out):
-        if self.pump:
-            self.pump.add(name, out)
-
-    def log_done(self, name):
-        if self.pump:
-            self.pump.done(name)
+        self.changed, self.there = set(), set()
 
     def due(self):
         return time.monotonic() - self.last >= INTERVAL
@@ -185,41 +167,12 @@ class Web:
     def publish(self, rounds, extra):
         """rounds: neueste zuerst."""
         self.last = time.monotonic()
-        # Was aus status.json fällt, einzeln ablegen: nach einem Neustart die
-        # letzten paar, sonst alles, was sich geändert hat.
-        for i, r in enumerate(rounds[KEEP - 1:]):
-            if i >= 4 and r["id"] not in self.changed:
-                continue
+        for r in rounds[KEEP - 1:]:
             f = self.root / f"round-{r['id']}.json"
-            text, p = hash(json.dumps(r)), self.uploads.get(f.name)
-            if p and p.poll() == 0 or not self.key and f.name in self.sent:
-                if self.sent[f.name] == text:       # angekommen
-                    self.changed.discard(r["id"])
-                    self.uploads.pop(f.name, None)
-                    continue
-            if self.send(f, r):
-                self.sent[f.name] = text
-        self.send(self.root / "status.json",
-                  {"updated": int(time.time()), "load": round(os.getloadavg()[0]), **extra,
-                   "rounds": rounds[:KEEP], "older": [r["id"] for r in rounds[KEEP:]]})
-
-    def close(self):
-        """Vor dem Ende noch die Reste der Logs übertragen."""
-        if self.pump:
-            self.pump.finish(20)
-
-    def send(self, path, data):
-        write_json(path, data)
-        if not self.key:
-            return True
-        # Je Datei nie zwei zugleich: ein verspäteter Versuch würde den neueren
-        # Stand auf dem Server überschreiben.
-        p = self.uploads.get(path.name)
-        if p and p.poll() is None:
-            return False
-        with open(self.root / "upload.log", "wb") as log:
-            self.uploads[path.name] = subprocess.Popen(
-                [sys.executable, str(Path(__file__).resolve().parent / "tools/upload.py"),
-                 str(path), "ci", path.name], stdout=log, stderr=log, stdin=subprocess.DEVNULL,
-                env={**os.environ, "UPLOAD_KEY": self.key})
-        return True
+            if r["id"] in self.changed or r["id"] not in self.there and not f.exists():
+                write_json(f, r)
+            self.there.add(r["id"])
+            self.changed.discard(r["id"])
+        write_json(self.root / "status.json",
+                   {"updated": int(time.time()), **extra,
+                    "rounds": rounds[:KEEP], "older": [r["id"] for r in rounds[KEEP:]]})

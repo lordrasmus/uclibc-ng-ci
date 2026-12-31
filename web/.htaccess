@@ -9,3 +9,6 @@ SetEnvIf Range . no-gzip
     Header set Cache-Control "no-cache"
 </FilesMatch>
 </IfModule>
+# Die Worker reden mit dem Scheduler (api.py), der nur lokal lauscht
+RewriteEngine On
+RewriteRule ^api/([a-z]+)$ http://127.0.0.1:8732/$1 [P,L]

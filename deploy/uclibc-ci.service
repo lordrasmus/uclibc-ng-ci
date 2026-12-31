@@ -1,20 +1,29 @@
 [Unit]
-Description=uClibc-ng CI
+Description=uClibc-ng CI, Scheduler
 After=network-online.target
 Wants=network-online.target
 
 [Service]
-User=runner
-WorkingDirectory=/home/runner/uclibc-ci
+User=uclibc-ci
+WorkingDirectory=/home/uclibc-ci
 Environment=PYTHONDONTWRITEBYTECODE=1
-# UPLOAD_KEY=..., nur für root lesbar
-EnvironmentFile=/etc/uclibc-ci.env
-ExecStart=/home/runner/uclibc-ci/current/ci_service serve
+Environment=CI_WEB=/var/customers/webs/raminkunden/uclibc-ng.tangotanzen.de/ci
+ExecStart=/home/uclibc-ci/current/ci_service serve --uploads /var/customers/webs/raminkunden/uclibc-ng.tangotanzen.de/uploads
 # Auch nach dem normalen Ende: so übernimmt der Dienst eine neue Fassung
 Restart=always
-RestartSec=5
-# Die laufenden Targets überleben einen Neustart des Dienstes
-KillMode=process
+RestartSec=2
+# Auf dem Rechner laufen auch Mail und andere Webseiten
+MemoryMax=700M
+CPUQuota=200%
+Nice=5
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=tmpfs
+BindPaths=/home/uclibc-ci
+ReadWritePaths=/var/customers/webs/raminkunden/uclibc-ng.tangotanzen.de/ci /var/customers/webs/raminkunden/uclibc-ng.tangotanzen.de/uploads
+InaccessiblePaths=-/var/customers/mail -/var/lib/mysql
+PrivateTmp=yes
+PrivateDevices=yes
 
 [Install]
 WantedBy=multi-user.target

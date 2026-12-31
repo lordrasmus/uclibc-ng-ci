@@ -71,8 +71,7 @@ class StateTest(unittest.TestCase):
             f.parent.mkdir(parents=True)
             f.write_text("0 a a x ./a\n0 b b x ./b\n")
             (Path(d) / "src/log.txt").write_text("RUN a\r\nPASS a\r\nRUN b\r\n")
-            e = {"phase": "qemu"}
-            observe(e, Path(d))
+            e = observe("qemu", Path(d))
             self.assertEqual((e["done"], e["total"], e["test"]), (1, 2, "b"))
 
     def test_fortschritt(self):

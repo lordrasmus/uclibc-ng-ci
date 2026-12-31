@@ -32,7 +32,7 @@ li { padding:5px 0; border-top:1px solid var(--line); overflow-wrap:anywhere } l
 .controls { display:flex; flex-wrap:wrap; gap:8px 16px; align-items:center; margin-bottom:10px }
 input[type=search] { font:inherit; padding:5px 9px; border:1px solid var(--line); border-radius:6px;
   background:var(--page); color:inherit; width:min(100%,300px) }
-#running { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(100%,390px),1fr)); gap:0 28px }
+#running, #workers { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(100%,390px),1fr)); gap:0 28px }
 #running li:first-child { border-top:1px solid var(--line) }
 /* Nur die Seite scrollt senkrecht. Ist sie breit genug für alle Runden, bleibt
    der Tabellenkopf stehen; sonst scrollt die Tabelle waagerecht. */
@@ -83,6 +83,7 @@ dialog button,#more { font:inherit; padding:4px 12px }
 <div class="cols"><section><h2 id="redhead">Aktuell rot</h2><ul id="red"></ul></section>
 <section><h2>Zuletzt fertig <span class="muted" style="font-weight:400">pass / fail / skip</span></h2><ul id="recent"></ul></section></div>
 <section><h2>Läuft gerade</h2><ul id="running"></ul></section>
+<section><h2>Rechner <span class="muted" style="font-weight:400">nach Priorität</span></h2><ul id="workers"></ul></section>
 <section><h2>Alle Targets</h2>
 <div class="controls"><input type="search" id="filter" placeholder="Target filtern" aria-label="Target filtern">
 <label><input type="checkbox" id="odd"> nur mit Rot in einer der Runden</label>
@@ -298,7 +299,7 @@ function draw() {
   const stale = age > 180 && (data.service || r && r.state === "running");
   const svc = data.service || {};
   $("service").textContent = [svc.paused ? "Angehalten, es startet nichts Neues." : "", svc.error || ""].filter(Boolean).join(" ");
-  $("updated").textContent = stale ? `Keine Meldung seit ${min(age)}, der Dienst hängt vielleicht` : `Stand ${new Date(data.updated * 1000).toLocaleTimeString("de-DE")}` + (data.load != null ? `, Last ${data.load}` : "");
+  $("updated").textContent = stale ? `Keine Meldung seit ${min(age)}, der Dienst hängt vielleicht` : `Stand ${new Date(data.updated * 1000).toLocaleTimeString("de-DE")}`;
   $("updated").className = stale ? "stale" : "muted";
   if (!r) return;
   const all = Object.entries(r.targets), n = k => all.filter(([, e]) => kind(e) === k).length;
@@ -323,9 +324,17 @@ function draw() {
     .sort(([a], [b]) => a < b ? -1 : 1);
   $("running").replaceChildren(...run.map(([t, e, r]) => el("li", {}, el("div", {class:"row"},
       el("button", {class:"link", onclick:() => detail(t, r, e)}, t), el("span", {class:"muted"}, min(now - e.since))),
-      el("div", {class:"mono muted step"}, step(e)),
+      el("div", {class:"mono muted step"}, step(e) + (e.worker ? ` · ${e.worker}` : "")),
       el("div", {class:"prog"}, e.phase === "qemu" && e.total ? el("i", {style:`width:${Math.min(100, 100 * e.done / e.total)}%`}) : null))),
     ...(run.length ? [] : [el("li", {class:"muted"}, "nichts")]));
+  $("workers").replaceChildren(...Object.entries(data.workers || {}).map(([n, w]) => {
+    const off = !w.seen || data.updated - w.seen > 60;
+    return el("li", {}, el("div", {class:"row"}, el("span", {}, el("b", {}, n), el("span", {class:"muted"}, ` Priorität ${w.priority}`)),
+        el("span", {class:off ? "stale" : "muted"}, off ? (w.seen ? `meldet sich seit ${min(data.updated - w.seen)} nicht` : "noch nie gemeldet") : `CPU ${w.cpu ?? "?"} %`)),
+      el("div", {class:"mono muted step"}, off ? " " : `${w.running} ${w.running === 1 ? "Target" : "Targets"} · Last ${w.load} auf ${w.cores} Kernen`),
+      el("div", {class:"prog"}, off ? null : el("i", {style:`width:${w.cpu || 0}%`})),
+      w.error ? el("div", {class:"stale"}, w.error) : null);
+  }));
   const last = data.rounds.flatMap(r => Object.entries(r.targets).filter(([, e]) => e.at).map(([t, e]) => [t, e, r]))
     .sort((a, b) => b[1].at - a[1].at).slice(0, 8);
   $("recent").replaceChildren(...last.map(([t, e, r]) => el("li", {class:"row " + kind(e)},
