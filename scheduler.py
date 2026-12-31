@@ -50,7 +50,7 @@ CREATE TABLE IF NOT EXISTS commands (id INTEGER PRIMARY KEY, cmd TEXT NOT NULL);
 class Config:
     base = Path("/home/runner/uclibc-ci")
     jobs = 8                    # make -j je Target
-    max_building = 20           # Targets, die gerade bauen (nicht in qemu sind); eins
+    max_building = 40           # Targets, die gerade bauen (nicht in qemu sind); eins
                                 # nutzt im Schnitt nur etwa 3 Kerne, darüber bremst max_load
     max_cpus = 80               # Summe der -smp aller laufenden Targets
     max_load = 90
