@@ -436,7 +436,7 @@ class SchedulerTest(unittest.TestCase):
             r["targets"][arm]["seconds"], r["targets"][mips]["seconds"] = 100, 900
         self.s.meta("paused") or self.s.set_meta("paused", True)
         self.push("uclibc-ng", "noch einer", {})
-        self.known["w"]["priority"], self.known["x"] = 10, {"max_seconds": 400}
+        self.known["w"]["priority"], self.known["x"] = 10, {"max_length": 1}
         self.until(lambda: len(self.s.jobs("queued")) >= 2)
         now = time.time()
         self.s.workers = {"w": {"seen": now, "room": 0}, "x": {"seen": now, "room": 5}}

@@ -10,8 +10,8 @@ Der Worker weist sich mit X-Worker und X-Key aus. workers.json auf dem Server:
 {Name: {"key": SHA-256 des Schlüssels,
         "priority": Zahl, höhere bekommen ihre Aufträge zuerst (sonst 0),
         "reference": true, wenn er neues Rot wiederholen und Commits suchen soll,
-        "max_seconds": für langsame: nur Targets, die anderswo höchstens so lange
-                       brauchten, solange ein Worker ohne diese Grenze da ist,
+        "max_length": 1 nur kurze Targets (bis 8 min), 2 auch mittlere (bis 18 min),
+                      sonst alle. Längere bekommt er nur, wenn keiner da ist, der sie darf,
         "limits": {"max_building": 10, ...}, geht vor der Einstellung auf dem Worker;
                   möglich sind worker.LIMITS}}
 """

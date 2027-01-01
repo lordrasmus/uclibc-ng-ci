@@ -60,6 +60,7 @@ class Config:
     elsewhere = 120             # s, die ein gescheitertes Target auf einen anderen Worker wartet
     lost_after = 300            # so lange darf ein Worker schweigen, dann laufen
                                 # seine Targets woanders neu
+    lengths = 480, 1080         # s, bis dahin ist ein Target kurz bzw. mittel, siehe length
     warmup = 15                 # s nach dem Start auf alle Worker warten, sonst zählt ihre Priorität nicht
 
     def __init__(self, **kw):
@@ -361,11 +362,13 @@ class Scheduler:
                 return s
         return 1200
 
-    def fastest(self, target):
-        """Kürzeste bekannte Dauer, egal auf welchem Worker"""
+    def length(self, target):
+        """1 kurz, 2 mittel, 3 lang: nach der kürzesten bekannten Dauer, egal auf
+        welchem Worker. Grenzen in lengths."""
         runs = (r["targets"].get(target, {}) for r in self.rounds.values())
-        return min((e["seconds"] for e in runs if e.get("seconds") and e["status"] in ("pass", "tests")),
-                   default=1200)
+        best = min((e["seconds"] for e in runs if e.get("seconds") and e["status"] in ("pass", "tests")),
+                   default=1e9)
+        return 1 + sum(best > s for s in self.cfg.lengths)
 
     def first_stage(self, paths):
         """Die festen Targets, die der angefassten Architekturen und die gerade
@@ -518,10 +521,9 @@ class Scheduler:
         if len(ready) <= better:
             return []
         # Ein langsamer Rechner hält mit einem langen Target die ganze Runde auf
-        most = known.get(name, {}).get("max_seconds")
-        if most and any(self.here(n) and not w.get("max_seconds") for n, w in known.items()):
-            ready = [j for j in ready if self.fastest(j["target"]) <= most]
-        return ready
+        mine = known.get(name, {}).get("max_length", 3)
+        most = max([w.get("max_length", 3) for n, w in known.items() if self.here(n)], default=3)
+        return [j for j in ready if not mine < self.length(j["target"]) <= most]
 
     def here(self, name):
         return time.time() - self.workers.get(name, {}).get("seen", 0) < self.cfg.lost_after
@@ -974,14 +976,14 @@ class Scheduler:
             if got["phase"] != "vorbereiten":
                 e["log"] = self.log_name(r, j["target"])
         waiting = self.db.execute("SELECT COUNT(*) FROM jobs WHERE state = 'queued'").fetchone()[0]
-        self.web.publish(list(reversed(self.rounds.values())), {"workers": self.worker_list(), "service": {
+        self.web.publish(list(reversed(self.rounds.values())), {"workers": self.worker_list(), "lengths": {t: self.length(t) for t in self.targets}, "service": {
             "ci": self.version, "paused": bool(self.meta("paused")),
             "error": self.error or self.update_error or self.worker_error(waiting), "waiting": waiting}})
 
     def worker_list(self):
         """Alle angemeldeten, auch die sich noch nie gemeldet haben, nach Priorität."""
         known = self.known()
-        return {n: {"priority": known[n].get("priority", 0), "seen": None, "running": 0, **self.workers.get(n, {})}
+        return {n: {"priority": known[n].get("priority", 0), "max_length": known[n].get("max_length", 3), "seen": None, "running": 0, **self.workers.get(n, {})}
                 for n in sorted(known, key=lambda n: (-known[n].get("priority", 0), n))}
 
     def worker_error(self, waiting):

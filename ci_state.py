@@ -3,7 +3,8 @@
 status.json:
   updated   Zeitpunkt der letzten Meldung (Unix-Zeit)
   workers   {Name: priority, cpu (%), ram ([belegt, gesamt] GB), model, load, cores, running, seen (letzte Meldung), error},
-            nach Priorität
+            max_length (so lange Targets bekommt er), nach Priorität
+  lengths   {Target: 1 kurz, 2 mittel, 3 lang}
   service   Zustand des Dienstes: ci (Commit), paused, error (z. B. GitHub nicht
             erreichbar), waiting (Aufträge in der Schlange)
   rounds    neueste zuerst: id (Startzeit in UTC), started, finished,
