@@ -438,8 +438,12 @@ class SchedulerTest(unittest.TestCase):
         j.kill(signal.SIGKILL)
         p.wait()
         p.stdout.close()
-        self.until(lambda: not Path(f"/proc/{kid}").exists()
-                   or ") Z " in Path(f"/proc/{kid}/stat").read_text())
+        def gone():
+            try:
+                return ") Z " in Path(f"/proc/{kid}/stat").read_text()
+            except (FileNotFoundError, ProcessLookupError):     # weg, auch mitten im Lesen
+                return True
+        self.until(gone)
 
     def test_force_push_laesst_letzten_stand_verschwinden(self):
         self.settle(1)

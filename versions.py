@@ -47,7 +47,7 @@ class Versions:
             self.bad = sha          # bis alles geklappt hat
             for cmd in checks:
                 exe = cmd[0] if cmd[0].startswith("/") else str(new / cmd[0])
-                p = subprocess.run([exe, *cmd[1:]], cwd=new, timeout=180, text=True,
+                p = subprocess.run([exe, *cmd[1:]], cwd=new, timeout=600, text=True,
                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
                 if p.returncode:
                     print(p.stdout, flush=True)
