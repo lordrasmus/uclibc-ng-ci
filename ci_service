@@ -109,7 +109,7 @@ def status(web):
           + (", PAUSE" if svc.get("paused") else "") + (f", FEHLER {svc['error']}" if svc.get("error") else ""))
     for n, w in d.get("workers", {}).items():
         print(f"  {n} ({w['priority']}): " + (
-            f"{w['running']} Targets, CPU {w['cpu']} %, Last {w['load']} auf {w['cores']} Kernen, "
+            f"{w['running']} Targets, CPU {w['cpu']} %, RAM {'/'.join(map(str, w['ram'] or '?'))} GB, Last {w['load']} auf {w['cores']} Kernen, "
             f"gesehen vor {time.time() - w['seen']:.0f} s" if w["seen"] else "noch nie gemeldet"))
     for r in d["rounds"][:5]:
         n = {}

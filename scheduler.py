@@ -548,7 +548,7 @@ class Scheduler:
     def sync(self, name, report):
         """Meldung eines Workers. Maßgeblich ist immer die Datenbank: was er nicht
         kennt, bekommt er (noch einmal), was sie nicht kennt, soll er lassen."""
-        self.workers[name] = {**{k: report.get(k) for k in ("cpu", "load", "cores", "room", "error", "ci")},
+        self.workers[name] = {**{k: report.get(k) for k in ("cpu", "ram", "load", "cores", "room", "error", "ci")},
                               "seen": time.time()}
         mine = {self.key(j): j for j in self.jobs("running", worker=name)}
         done, stop, start = {}, [], []

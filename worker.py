@@ -71,6 +71,13 @@ def cpu_times():
     return sum(t) - t[3] - t[4], sum(t)
 
 
+def memory():
+    """[belegt, gesamt] in GB, ohne das, was der Kernel nur als Cache hält."""
+    with open("/proc/meminfo") as f:
+        m = {k: int(v.split()[0]) for k, v in (line.split(":") for line in f)}
+    return [round((m["MemTotal"] - m["MemAvailable"]) / 2**20), round(m["MemTotal"] / 2**20)]
+
+
 def holder(out):
     """PID des run_target, das in out arbeitet, sonst None; 0, wenn es sie noch
     nicht eingetragen hat. Es hält dort bis zu seinem Ende eine Sperre, die der
@@ -180,7 +187,7 @@ class Worker:
         room, error = self.room()
         old, self.cpu = self.cpu, cpu_times()
         busy, total = self.cpu[0] - old[0], self.cpu[1] - old[1]
-        return {"ci": ROOT.name, "cpu": round(100 * busy / total) if total > 0 else None, "load": round(os.getloadavg()[0]), "cores": os.cpu_count(),
+        return {"ci": ROOT.name, "cpu": round(100 * busy / total) if total > 0 else None, "ram": memory(), "load": round(os.getloadavg()[0]), "cores": os.cpu_count(),
                 "room": room, "error": error, "jobs": jobs}
 
     def watch(self, j):

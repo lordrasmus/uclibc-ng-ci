@@ -333,7 +333,7 @@ function draw() {
     const off = !w.seen || data.updated - w.seen > 60;
     return el("li", {}, el("div", {class:"row"}, el("span", {}, el("b", {}, n), el("span", {class:"muted"}, ` Priorität ${w.priority}`)),
         el("span", {class:off ? "stale" : "muted"}, off ? (w.seen ? `meldet sich seit ${min(data.updated - w.seen)} nicht` : "noch nie gemeldet") : `CPU ${w.cpu ?? "?"} %`)),
-      el("div", {class:"mono muted step"}, off ? " " : `${w.running} ${w.running === 1 ? "Target" : "Targets"} · Last ${w.load} auf ${w.cores} Kernen`),
+      el("div", {class:"mono muted step"}, off ? " " : `${w.running} ${w.running === 1 ? "Target" : "Targets"} · Last ${w.load}/${w.cores}${w.ram ? ` · RAM ${w.ram[0]}/${w.ram[1]} GB` : ""}`),
       el("div", {class:"prog"}, off ? null : el("i", {style:`width:${w.cpu || 0}%`})),
       w.error ? el("div", {class:"stale"}, w.error) : null);
   }));
