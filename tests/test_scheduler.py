@@ -465,6 +465,16 @@ class SchedulerTest(unittest.TestCase):
         self.s.begin -= 60
         self.settle(1)
 
+    def test_mehrere_starts_je_meldung(self):
+        self.until(lambda: self.s.jobs("queued"))
+        for n in 1, 3:
+            self.known["w"]["starts"] = n
+            self.s.tick()
+            had = len(self.s.jobs("running"))
+            left = len(self.s.jobs("queued"))
+            self.w.sync()
+            self.assertEqual(len(self.s.jobs("running", worker="w")) - had, min(n, left))
+
     def test_grenzen_vom_scheduler(self):
         w = self.worker("neu", max_running=3)
         for given, want in (({"max_running": 7, "base": 1, "max_load": "x"}, 7), ({}, 3)):

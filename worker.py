@@ -39,7 +39,7 @@ class Config:
     max_cpus = 80               # Summe der -smp aller laufenden Targets
     max_load = 90
     min_free = 20 << 30         # darunter startet nichts Neues
-    interval = 5                # s zwischen zwei Meldungen, je Meldung startet höchstens eins
+    interval = 5                # s zwischen zwei Meldungen, wie viele je Meldung starten: "starts" in api.py
     start_grace = 60            # so lange darf run_target bis zu seiner Sperre brauchen
     rest = 60                   # s Pause, wenn etwas an der Umgebung scheiterte
     kill_after = 300            # so lange darf es zum Aufräumen brauchen

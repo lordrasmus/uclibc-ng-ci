@@ -596,9 +596,12 @@ class Scheduler:
             elif not j:
                 stop.append(key)
         start += [self.spec(j) for j in mine.values()]      # die Antwort ging verloren
-        if report["room"] and not start:
-            j = self.assign(name)
-            if j:
+        if not start:
+            # Nacheinander, damit nicht alle zugleich entpacken; große Rechner mehrere
+            for _ in range(min(report["room"], self.known().get(name, {}).get("starts", 1))):
+                j = self.assign(name)
+                if not j:
+                    break
                 start.append(self.spec(j))
                 self.workers[name]["room"] -= 1
         self.workers[name]["running"] = len(self.jobs("running", worker=name))
