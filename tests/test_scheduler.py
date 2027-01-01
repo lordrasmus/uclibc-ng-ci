@@ -243,12 +243,13 @@ class SchedulerTest(unittest.TestCase):
         self.assertEqual(r["state"], "done")
 
     def test_worker_faellt_aus(self):
+        self.settle(1)          # erst danach sind die Targets gemessen und dürfen zu x
         self.known["x"] = {}
         x = self.worker("x")
         self.push("uclibc-ng", "langsam", {"*": {"sleep": 0.5}})
         self.until(lambda: self.s.jobs("running", worker="x") and self.s.jobs("running", worker="w"))
         x.api.down, self.s.cfg.lost_after = True, 1
-        r = self.settle(1)
+        r = self.settle(2)
         self.assertEqual({e["status"] for e in r["targets"].values()}, {"pass"})
         self.assertTrue(any(j["attempt"] for j in self.s.jobs("done")))
         # Er kommt wieder und erfährt, dass seine alten Läufe niemand mehr will
@@ -445,7 +446,10 @@ class SchedulerTest(unittest.TestCase):
         self.assertNotIn(mips, got)
         # Maßstab ist w, andere zählen nur ohne einen Lauf von dort
         r["targets"][mips].update(worker="x", seconds=100)
-        self.assertEqual(self.s.length(mips), 1)        # von w gibt es keine Zeit
+        self.assertEqual(self.s.length(mips), 3)        # von w gibt es keine Zeit
+        self.known["x"] = {}
+        self.assertEqual({j["target"] for j in self.s.free("x")} & {arm, mips}, {arm})
+        self.known["x"] = {"max_length": 1}
         r["targets"][mips].update(worker="w", seconds=900)
         self.assertEqual(self.s.length(mips), 2)
         self.s.workers["w"]["seen"] = 0         # nur noch der langsame da: er macht alles

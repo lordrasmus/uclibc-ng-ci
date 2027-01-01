@@ -33,7 +33,7 @@ CI für uClibc-ng. Getestet wird immer ein festes Paar aus uClibc-ng und
    `/home/uclibc-ci/workers.json` eintragen, Aufbau in `api.py`. `"reference": true` nur für
    schnelle Rechner: dort wird neues Rot wiederholt. Wer die höhere `"priority"` hat, bekommt
    seine Aufträge zuerst. Mit `"limits": {"max_building": 10}` lassen
-   sich die Grenzen eines Workers ändern, mit `"max_length": 1` bekommt ein langsamer nur kurze Targets, mit `2` auch mittlere. Alles gilt sofort, ohne Neustart.
+   sich die Grenzen eines Workers ändern, mit `"max_length": 1` bekommt ein langsamer nur kurze Targets, mit `2` auch mittlere. Gemessen wird am Worker mit der höchsten Priorität, neue Targets laufen deshalb zuerst dort. Alles gilt sofort, ohne Neustart.
 2. Auf Ubuntu 22.04 (LXC, VM): `deploy/install-worker.sh <Name> <Schlüssel>` als root, die Grenzen
    danach in `/etc/uclibc-worker.env`.
 3. Mit Docker: `docker build -t uclibc-worker deploy`, dann

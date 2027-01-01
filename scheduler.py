@@ -362,18 +362,23 @@ class Scheduler:
                 return s
         return 1200
 
-    def length(self, target):
-        """1 kurz, 2 mittel, 3 lang, Grenzen in lengths. Maßstab ist der Worker mit
-        der höchsten Priorität, der mittlere seiner bekannten Läufe; ohne einen
-        davon der kürzeste der anderen."""
+    def scale(self):
+        """Der Worker, an dem die Länge der Targets gemessen wird"""
         known = self.known()
-        ref = max(known, key=lambda n: known[n].get("priority", 0), default=None)
-        runs = [e for r in self.rounds.values() if (e := r["targets"].get(target, {})).get("seconds")
-                and e["status"] in ("pass", "tests")]
+        return max(known, key=lambda n: known[n].get("priority", 0), default=None)
+
+    def took(self, target):
+        """Dauer auf scale(), der mittlere der bekannten Läufe, oder None"""
+        ref = self.scale()
+        runs = (r["targets"].get(target, {}) for r in self.rounds.values())
         # Ohne worker: von früher, als es nur diesen einen gab
-        own = sorted(e["seconds"] for e in runs if e.get("worker", ref) == ref)
-        took = own[len(own) // 2] if own else min((e["seconds"] for e in runs), default=1e9)
-        return 1 + sum(took > s for s in self.cfg.lengths)
+        own = sorted(e["seconds"] for e in runs if e.get("seconds") and e["status"] in ("pass", "tests")
+                     and e.get("worker", ref) == ref)
+        return own[len(own) // 2] if own else None
+
+    def length(self, target):
+        """1 kurz, 2 mittel, 3 lang oder noch nie gemessen, Grenzen in lengths"""
+        return 1 + sum((self.took(target) or 1e9) > s for s in self.cfg.lengths)
 
     def first_stage(self, paths):
         """Die festen Targets, die der angefassten Architekturen und die gerade
@@ -526,6 +531,10 @@ class Scheduler:
         if len(ready) <= better:
             return []
         # Ein langsamer Rechner hält mit einem langen Target die ganze Runde auf
+        # Neue Targets zuerst dorthin, wo ihre Länge gemessen wird
+        ref = self.scale()
+        if name != ref and self.here(ref):
+            ready = [j for j in ready if self.took(j["target"])]
         mine = known.get(name, {}).get("max_length", 3)
         most = max([w.get("max_length", 3) for n, w in known.items() if self.here(n)], default=3)
         return [j for j in ready if not mine < self.length(j["target"]) <= most]
