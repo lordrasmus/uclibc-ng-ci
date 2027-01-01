@@ -60,6 +60,7 @@ class Config:
     elsewhere = 120             # s, die ein gescheitertes Target auf einen anderen Worker wartet
     lost_after = 300            # so lange darf ein Worker schweigen, dann laufen
                                 # seine Targets woanders neu
+    warmup = 15                 # s nach dem Start auf alle Worker warten, sonst zählt ihre Priorität nicht
 
     def __init__(self, **kw):
         for k, v in kw.items():
@@ -501,6 +502,8 @@ class Scheduler:
         davon da ist: auf einem langsamen kann ein Timeout wie ein Fehler aussehen."""
         ready = [j for j in self.jobs("queued") if j["not_before"] <= time.time()]
         known = self.known()
+        if time.time() - self.begin < self.cfg.warmup and set(known) - set(self.workers):
+            return []
         if not known.get(name, {}).get("reference") and any(
                 w.get("reference") and self.here(n) for n, w in known.items()):
             ready = [j for j in ready if j["kind"] == "round"]

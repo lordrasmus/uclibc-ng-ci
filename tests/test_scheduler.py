@@ -446,6 +446,16 @@ class SchedulerTest(unittest.TestCase):
         self.s.workers["w"]["seen"] = 0         # nur noch der langsame da: er macht alles
         self.assertIn(mips, {j["target"] for j in self.s.free("x")})
 
+    def test_nach_dem_start_erst_alle_abwarten(self):
+        self.known["weg"] = {"priority": 99}
+        self.s.cfg.warmup, self.s.begin = 60, time.time()
+        for _ in range(3):
+            self.tick()
+        self.assertEqual(self.s.jobs("running"), [])
+        self.assertTrue(self.s.jobs("queued"))
+        self.s.begin -= 60
+        self.settle(1)
+
     def test_grenzen_vom_scheduler(self):
         w = self.worker("neu", max_running=3)
         for given, want in (({"max_running": 7, "base": 1, "max_load": "x"}, 7), ({}, 3)):
