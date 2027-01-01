@@ -27,12 +27,14 @@ section { background:var(--surface); border:1px solid var(--line); border-radius
 .cols section { margin:0 } .cols { margin-bottom:14px }
 ul { list-style:none; margin:0; padding:0 }
 li { padding:5px 0; border-top:1px solid var(--line); overflow-wrap:anywhere } li:first-child { border:0 }
+.top { display:grid; grid-template-columns:minmax(0,1fr) minmax(300px,380px); gap:14px }
+@media (max-width:820px) { .top { grid-template-columns:minmax(0,1fr) } }
 .row { display:flex; justify-content:space-between; gap:12px }
 .row span:last-child { white-space:nowrap }
 .controls { display:flex; flex-wrap:wrap; gap:8px 16px; align-items:center; margin-bottom:10px }
 input[type=search] { font:inherit; padding:5px 9px; border:1px solid var(--line); border-radius:6px;
   background:var(--page); color:inherit; width:min(100%,300px) }
-#running, #workers { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(100%,390px),1fr)); gap:0 28px }
+#running { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(100%,390px),1fr)); gap:0 28px }
 #running li:first-child { border-top:1px solid var(--line) }
 /* Nur die Seite scrollt senkrecht. Ist sie breit genug für alle Runden, bleibt
    der Tabellenkopf stehen; sonst scrollt die Tabelle waagerecht. */
@@ -79,11 +81,11 @@ dialog button,#more { font:inherit; padding:4px 12px }
 <header><h1>uClibc-ng CI</h1><span id="updated" class="muted">lädt …</span>
 <a class="muted" href="status.json">status.json</a></header>
 <p id="service" class="stale" style="margin:0"></p>
-<section id="round" aria-live="off"></section>
+<div class="top"><section id="round" aria-live="off"></section>
+<section><h2>Rechner <span class="muted" style="font-weight:400">nach Priorität</span></h2><ul id="workers"></ul></section></div>
 <div class="cols"><section><h2 id="redhead">Aktuell rot</h2><ul id="red"></ul></section>
 <section><h2>Zuletzt fertig <span class="muted" style="font-weight:400">pass / fail / skip</span></h2><ul id="recent"></ul></section></div>
 <section><h2>Läuft gerade</h2><ul id="running"></ul></section>
-<section><h2>Rechner <span class="muted" style="font-weight:400">nach Priorität</span></h2><ul id="workers"></ul></section>
 <section><h2>Alle Targets</h2>
 <div class="controls"><input type="search" id="filter" placeholder="Target filtern" aria-label="Target filtern">
 <label><input type="checkbox" id="odd"> nur mit Rot in einer der Runden</label>
