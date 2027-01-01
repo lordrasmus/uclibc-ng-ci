@@ -571,7 +571,8 @@ class Scheduler:
                 start.append(self.spec(j))
                 self.workers[name]["room"] -= 1
         self.workers[name]["running"] = len(self.jobs("running", worker=name))
-        return {"done": done, "stop": stop, "start": start, "ci": self.version}
+        return {"done": done, "stop": stop, "start": start, "ci": self.version,
+                "limits": self.known().get(name, {}).get("limits", {})}
 
     def lost(self):
         """Targets von Workern, die sich nicht mehr melden, neu einreihen."""

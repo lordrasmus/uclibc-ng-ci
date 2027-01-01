@@ -213,7 +213,7 @@ class SchedulerTest(unittest.TestCase):
         self.settle(1)
         self.push("uclibc-ng", "langsam", {"*": {"sleep": 0.3}})
         self.until(lambda: list(self.s.rounds.values())[-1]["stage"] == 2 and len(self.s.rounds) == 2)
-        self.w.cfg.max_cpus = 2                 # ab jetzt immer nur eines
+        self.known["w"]["limits"] = {"max_cpus": 2}                 # ab jetzt immer nur eines
         self.push("uclibc-ng", "schnell", {})
         r = self.settle(3)
         old = list(self.s.rounds.values())[1]
@@ -298,13 +298,12 @@ class SchedulerTest(unittest.TestCase):
         self.settle(1)
         self.assertEqual({j["worker"] for j in self.s.jobs("done")}, {"w"})
         # Er ist voll: der andere hilft
-        self.w.cfg.max_building = self.w.cfg.max_running = 1
+        self.known["w"]["limits"] = {"max_building": 1, "max_running": 1}
         self.push("uclibc-ng", "langsam", {"*": {"sleep": 0.3}})
         self.settle(2)
         self.assertEqual({j["worker"] for j in self.s.jobs("done")}, {"w", "x"})
         # Er ist weg: der andere macht alles
         self.w.api.down, self.s.cfg.lost_after = True, 0.5
-        x.cfg.max_building = 40
         self.push("uclibc-ng", "allein", {})
         r = self.settle(3)
         self.assertEqual({e["worker"] for e in r["targets"].values()}, {"x"})
@@ -391,7 +390,7 @@ class SchedulerTest(unittest.TestCase):
 
     def test_viele_pushes_lassen_eine_volle_runde_durch(self):
         self.s.set_meta("last_full", 0)
-        self.w.cfg.max_cpus = 4
+        self.known["w"]["limits"] = {"max_cpus": 4}
         n = 0
         while not any(r["state"] == "done" for r in self.s.rounds.values()):
             n += 1
@@ -429,6 +428,14 @@ class SchedulerTest(unittest.TestCase):
             f.write("12")
             f.flush()
             self.assertEqual(holder(self.base), 12)
+
+    def test_grenzen_vom_scheduler(self):
+        w = self.worker("neu", max_running=3)
+        for given, want in (({"max_running": 7, "base": 1, "max_load": "x"}, 7), ({}, 3)):
+            self.known["neu"] = {"limits": given}
+            w.sync()
+            self.assertEqual(w.cfg.max_running, want)
+            self.assertEqual((w.cfg.base, w.cfg.max_load), (self.base / "neu", 1e9))
 
     def test_sigkill_nimmt_die_kinder_mit(self):
         p = subprocess.Popen(["sh", "-c", "sleep 60 & echo $!; wait"], stdout=subprocess.PIPE, text=True)

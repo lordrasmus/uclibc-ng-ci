@@ -26,6 +26,7 @@ from versions import Versions
 
 ROOT = Path(__file__).resolve().parent
 REPOS = {"uclibc": "uclibc-ng", "test": "uclibc-ng-test"}
+LIMITS = "jobs", "max_running", "max_building", "max_cpus", "max_load"    # aus workers.json änderbar
 GITHUB = "https://github.com/lordrasmus/"
 
 
@@ -141,6 +142,7 @@ class Worker:
     def __init__(self, cfg, api):
         """api: siehe api.Client"""
         self.cfg, self.api = cfg, api
+        self.own = {k: getattr(cfg, k) for k in LIMITS}
         self.versions = Versions(cfg.base)
         self.work = cfg.base / "work"
         self.work.mkdir(parents=True, exist_ok=True)
@@ -229,6 +231,9 @@ class Worker:
                 j.save()
         for key in answer["stop"]:
             self.stop(key)
+        given = answer.get("limits", {})
+        for k, v in self.own.items():
+            setattr(self.cfg, k, given[k] if type(given.get(k)) in (int, float) else v)
         for spec in answer["start"]:
             if spec["key"] not in self.jobs:
                 self.start(spec)
