@@ -443,6 +443,11 @@ class SchedulerTest(unittest.TestCase):
         got = {j["target"] for j in self.s.free("x")}
         self.assertIn(arm, got)
         self.assertNotIn(mips, got)
+        # Maßstab ist w, andere zählen nur ohne einen Lauf von dort
+        r["targets"][mips].update(worker="x", seconds=100)
+        self.assertEqual(self.s.length(mips), 1)        # von w gibt es keine Zeit
+        r["targets"][mips].update(worker="w", seconds=900)
+        self.assertEqual(self.s.length(mips), 2)
         self.s.workers["w"]["seen"] = 0         # nur noch der langsame da: er macht alles
         self.assertIn(mips, {j["target"] for j in self.s.free("x")})
 

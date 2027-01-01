@@ -423,7 +423,7 @@ function drawGrid(rounds) {
     && (!odd || rounds.some(r => r.targets[t] && kind(r.targets[t]) === "red")));
   $("grid").replaceChildren(
     el("thead", {}, el("tr", {}, el("th", {}, `${names.length} Targets`),
-      ...["gesamt", "pass", "fail", "skip", "Dauer", "Länge"].map(h => el("th", {class:"num", title:h === "Länge" ? "1 kurz (bis 8 min), 2 mittel (bis 18 min), 3 lang, nach der schnellsten bekannten Dauer" : "letztes Ergebnis des Targets"}, h)), ...rounds.map(r =>
+      ...["gesamt", "pass", "fail", "skip", "Dauer", "Länge"].map(h => el("th", {class:"num", title:h === "Länge" ? "1 kurz (bis 8 min), 2 mittel (bis 18 min), 3 lang, gemessen am Rechner mit der höchsten Priorität" : "letztes Ergebnis des Targets"}, h)), ...rounds.map(r =>
       el("th", {title:`${r.uclibc.subject}\nTestsuite: ${r.test.subject}${r.partial ? "\nNur geändert: " + partialText(r) : ""}`}, el("div", {class:"mono"}, r.uclibc.sha.slice(0, 7)),
         el("div", {class:"mono muted"}, r.test.sha.slice(0, 7)), ...when(r.started).split(", ").map(x => el("div", {class:"muted when"}, x)))))),
     el("tbody", {}, ...names.map(t => el("tr", {}, el("th", {scope:"row", title:t}, el("button", {class:"link", onclick:() => showTarget(t)}, t)), ...numbers(t, rounds), ...rounds.map(r => {

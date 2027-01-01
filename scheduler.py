@@ -363,12 +363,17 @@ class Scheduler:
         return 1200
 
     def length(self, target):
-        """1 kurz, 2 mittel, 3 lang: nach der kürzesten bekannten Dauer, egal auf
-        welchem Worker. Grenzen in lengths."""
-        runs = (r["targets"].get(target, {}) for r in self.rounds.values())
-        best = min((e["seconds"] for e in runs if e.get("seconds") and e["status"] in ("pass", "tests")),
-                   default=1e9)
-        return 1 + sum(best > s for s in self.cfg.lengths)
+        """1 kurz, 2 mittel, 3 lang, Grenzen in lengths. Maßstab ist der Worker mit
+        der höchsten Priorität, der mittlere seiner bekannten Läufe; ohne einen
+        davon der kürzeste der anderen."""
+        known = self.known()
+        ref = max(known, key=lambda n: known[n].get("priority", 0), default=None)
+        runs = [e for r in self.rounds.values() if (e := r["targets"].get(target, {})).get("seconds")
+                and e["status"] in ("pass", "tests")]
+        # Ohne worker: von früher, als es nur diesen einen gab
+        own = sorted(e["seconds"] for e in runs if e.get("worker", ref) == ref)
+        took = own[len(own) // 2] if own else min((e["seconds"] for e in runs), default=1e9)
+        return 1 + sum(took > s for s in self.cfg.lengths)
 
     def first_stage(self, paths):
         """Die festen Targets, die der angefassten Architekturen und die gerade
