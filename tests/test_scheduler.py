@@ -429,6 +429,23 @@ class SchedulerTest(unittest.TestCase):
             f.flush()
             self.assertEqual(holder(self.base), 12)
 
+    def test_langsamer_bekommt_nur_kurze(self):
+        self.settle(1)
+        arm, mips = "arm-1", "mips-1"
+        for r in self.s.rounds.values():
+            r["targets"][arm]["seconds"], r["targets"][mips]["seconds"] = 100, 900
+        self.s.meta("paused") or self.s.set_meta("paused", True)
+        self.push("uclibc-ng", "noch einer", {})
+        self.known["w"]["priority"], self.known["x"] = 10, {"max_seconds": 400}
+        self.until(lambda: len(self.s.jobs("queued")) >= 2)
+        now = time.time()
+        self.s.workers = {"w": {"seen": now, "room": 0}, "x": {"seen": now, "room": 5}}
+        got = {j["target"] for j in self.s.free("x")}
+        self.assertIn(arm, got)
+        self.assertNotIn(mips, got)
+        self.s.workers["w"]["seen"] = 0         # nur noch der langsame da: er macht alles
+        self.assertIn(mips, {j["target"] for j in self.s.free("x")})
+
     def test_grenzen_vom_scheduler(self):
         w = self.worker("neu", max_running=3)
         for given, want in (({"max_running": 7, "base": 1, "max_load": "x"}, 7), ({}, 3)):

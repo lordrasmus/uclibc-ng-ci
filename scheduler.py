@@ -360,6 +360,12 @@ class Scheduler:
                 return s
         return 1200
 
+    def fastest(self, target):
+        """Kürzeste bekannte Dauer, egal auf welchem Worker"""
+        runs = (r["targets"].get(target, {}) for r in self.rounds.values())
+        return min((e["seconds"] for e in runs if e.get("seconds") and e["status"] in ("pass", "tests")),
+                   default=1200)
+
     def first_stage(self, paths):
         """Die festen Targets, die der angefassten Architekturen und die gerade
         roten, damit man früh sieht, ob ein Fix wirkt. Sind es viele
@@ -506,7 +512,13 @@ class Scheduler:
         prio = known.get(name, {}).get("priority", 0)
         better = sum(self.workers[n]["room"] for n, w in known.items()
                      if w.get("priority", 0) > prio and self.here(n))
-        return ready if len(ready) > better else []
+        if len(ready) <= better:
+            return []
+        # Ein langsamer Rechner hält mit einem langen Target die ganze Runde auf
+        most = known.get(name, {}).get("max_seconds")
+        if most and any(self.here(n) and not w.get("max_seconds") for n, w in known.items()):
+            ready = [j for j in ready if self.fastest(j["target"]) <= most]
+        return ready
 
     def here(self, name):
         return time.time() - self.workers.get(name, {}).get("seen", 0) < self.cfg.lost_after
