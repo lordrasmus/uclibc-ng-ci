@@ -2,7 +2,7 @@
 
 status.json:
   updated   Zeitpunkt der letzten Meldung (Unix-Zeit)
-  workers   {Name: priority, cpu (%), ram ([belegt, gesamt] GB), load, cores, running, seen (letzte Meldung), error},
+  workers   {Name: priority, cpu (%), ram ([belegt, gesamt] GB), model, load, cores, running, seen (letzte Meldung), error},
             nach Priorität
   service   Zustand des Dienstes: ci (Commit), paused, error (z. B. GitHub nicht
             erreichbar), waiting (Aufträge in der Schlange)

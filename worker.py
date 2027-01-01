@@ -78,6 +78,14 @@ def memory():
     return [round((m["MemTotal"] - m["MemAvailable"]) / 2**20), round(m["MemTotal"] / 2**20)]
 
 
+def cpu_model():
+    """Prozessor in kurz, z. B. Intel Core i7-13700"""
+    with open("/proc/cpuinfo") as f:
+        name = next((line.split(":", 1)[1] for line in f if line.startswith("model name")), "")
+    name = re.sub(r"\((R|TM)\)|\bCPU\b|@.*|\d+(st|nd|rd|th) Gen|\S+-Cores?\b|\bProcessor\b|with Radeon.*", " ", name)
+    return " ".join(name.split()) or None
+
+
 def holder(out):
     """PID des run_target, das in out arbeitet, sonst None; 0, wenn es sie noch
     nicht eingetragen hat. Es hält dort bis zu seinem Ende eine Sperre, die der
@@ -145,7 +153,7 @@ class Worker:
         self.lock = threading.Lock()        # um uploads, siehe upload
         self.last_clean = 0
         self.failing = False
-        self.cpu = cpu_times()
+        self.cpu, self.model = cpu_times(), cpu_model()
         self.broken = None                  # (bis wann, Fehler): hier startet gerade nichts
 
     # ------------------------------------------------------------ Meldung
@@ -187,7 +195,7 @@ class Worker:
         room, error = self.room()
         old, self.cpu = self.cpu, cpu_times()
         busy, total = self.cpu[0] - old[0], self.cpu[1] - old[1]
-        return {"ci": ROOT.name, "cpu": round(100 * busy / total) if total > 0 else None, "ram": memory(), "load": round(os.getloadavg()[0]), "cores": os.cpu_count(),
+        return {"ci": ROOT.name, "cpu": round(100 * busy / total) if total > 0 else None, "ram": memory(), "model": self.model, "load": round(os.getloadavg()[0]), "cores": os.cpu_count(),
                 "room": room, "error": error, "jobs": jobs}
 
     def watch(self, j):
