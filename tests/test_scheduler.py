@@ -128,7 +128,7 @@ class SchedulerTest(unittest.TestCase):
         end = time.time() + limit
         while not cond():
             self.tick()
-            time.sleep(0.005)
+            time.sleep(0.03)
             if time.time() > end:
                 self.fail("dauert zu lange: " + json.dumps(list(self.s.rounds.values())[-1], indent=1))
 

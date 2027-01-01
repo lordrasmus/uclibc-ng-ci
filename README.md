@@ -12,7 +12,7 @@ CI für uClibc-ng. Getestet wird immer ein festes Paar aus uClibc-ng und
 - `worker` baut und testet auf beliebig vielen Rechnern (`worker.py`, `deploy/`). Er meldet sich
   alle 5 s per HTTPS beim Scheduler und braucht selbst keinen offenen Port (`api.py`). Fällt einer
   aus, laufen seine Targets nach 5 Minuten woanders neu.
-- Beide holen sich neue Fassungen dieses Repos selbst, der Scheduler nur, wenn deren Tests laufen.
+- Beide holen sich neue Fassungen dieses Repos selbst, der Scheduler nur, wenn sie startet und seine Datenbank lesen kann.
 - Ändert sich nur eine Config, `targets.yml`, eine Toolchain oder ein Kernel-Image, läuft eine Runde
   mit den betroffenen Targets, sobald sich zehn Minuten nichts mehr daran tut und keine andere läuft.
 - Die Devel-Packages für `uc_devel -d` lädt der Worker bei jedem neuen Stand hoch, das Rootfs nach
@@ -24,7 +24,7 @@ CI für uClibc-ng. Getestet wird immer ein festes Paar aus uClibc-ng und
 - Bedienung auf dem Webserver, als root: `ci status|run|abort|pause|resume` (`deploy/ci`)
 - Übersicht: <https://uclibc-ng.tangotanzen.de/ci/>, dieselben Daten für Skripte als
   `status.json` daneben (Aufbau in `ci_state.py`). Die Seite selbst ist `web/index.html`.
-- Tests der CI: `python3 -m unittest discover -s tests`
+- Tests der CI: `tests/run.py`, vor jedem Push; der Scheduler spielt jeden Push sofort ein und prüft nur, ob die neue Fassung startet
 - Die Targets stehen in `targets.yml`, ihre uClibc-ng-Configs in `configs/`, Stufe 1 in `stages.yml`.
 
 ## Einen Worker dazunehmen

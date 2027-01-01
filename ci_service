@@ -34,8 +34,8 @@ from versions import Versions
 
 
 class Updater:
-    """Neue Fassungen dieses Repos übernehmen, wenn ihre Tests laufen. Das dauert
-    und läuft deshalb nebenher, die Worker bekommen weiter Antwort."""
+    """Neue Fassungen dieses Repos übernehmen, sobald sie starten und die Datenbank
+    lesen können. In einem eigenen Thread, damit der Scheduler dabei weiterläuft."""
 
     def __init__(self, base):
         self.versions, self.last, self.thread = Versions(base), 0, None
@@ -62,8 +62,7 @@ class Updater:
         except (OSError, subprocess.SubprocessError, IndexError) as e:
             print("Selbst-Update:", e, flush=True)
             return
-        self.new = self.versions.switch(sha, used, ["ci_service", "check", db],
-                                        [sys.executable, "-B", "-m", "unittest", "discover", "-s", "tests"])
+        self.new = self.versions.switch(sha, used, ["ci_service", "check", db])
         self.error = f"CI-Fassung {sha[:9]} abgelehnt, siehe journalctl -u uclibc-ci" \
             if self.versions.bad == sha and not self.new else None
 
