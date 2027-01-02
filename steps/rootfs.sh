@@ -151,6 +151,9 @@ esac
 CROSS_COMPILE=$CONFIG_GCC_PREFIX CFLAGS="--sysroot=$(pwd)/sysroot/ $SR_FLAGS $FLAT_CFLAGS $PIE_CFLAGS $CF_CFLAGS" LDFLAGS="--sysroot=$(pwd)/sysroot/ $SR_FLAGS $FLAT_CFLAGS $PIE_LDFLAGS $STATIC_LDFLAGS $CF_CFLAGS"   nice -n 19 make -C uclibc-ng-test -j$JOBS $MK_FLAGS 2>&1  | tee  testsuite_build.log
 CROSS_COMPILE=$CONFIG_GCC_PREFIX CFLAGS="--sysroot=$(pwd)/sysroot/ $SR_FLAGS $FLAT_CFLAGS $PIE_CFLAGS $CF_CFLAGS" LDFLAGS="--sysroot=$(pwd)/sysroot/ $SR_FLAGS $FLAT_CFLAGS $PIE_LDFLAGS $STATIC_LDFLAGS $CF_CFLAGS"   make -C uclibc-ng-test install DESTDIR=../rootfs $MK_FLAGS > /dev/null 2>&1
 find rootfs -type f -name '*.gdb' -exec rm {} \;
+# Only needed to build the math tests, and the slot for the rootfs in the
+# xtensa kernel is full.
+rm -f rootfs/usr/lib/uclibc-ng-test/test/math/{libm-test.inc,libm-test-ulps,gen-libm-test.pl}
 # The same targets also strip the test binaries: their symbol tables
 # are 9-18 % of the suite, and arc and xtensa no longer fit the slot
 # with them.  strip leaves non-ELF files (scripts, FLAT) untouched.
